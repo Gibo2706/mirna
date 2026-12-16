@@ -1,14 +1,17 @@
 import { addMonths, format, parseISO } from 'date-fns';
 import {
-  calculateBudgetProgress,
+  getCategoryBudgetRows,
   calculateDebtProgress,
   getEffectiveGoalContribution,
-  getBudgetPlan,
   getDebtActualPayment,
   getDebtPaymentPlan,
 } from './calculations';
 import { getGoalLifecycle, isGoalCompletionEvent } from './goals';
-import { getAllCommitmentOccurrences, getAllPlannedIncomeOccurrences } from './recurrence';
+import {
+  getAllCommitmentOccurrences,
+  getAllPlannedIncomeOccurrences,
+  getPriorUnpaid,
+} from './recurrence';
 import type {
   Account,
   Debt,
@@ -31,6 +34,7 @@ export interface ForecastMonth {
   actualIncome: number;
   /** Actual income plus remaining planned income, for month-level display. */
   totalMonthIncome: number;
+  priorUnpaid: number;
   fixedCommitments: number;
   variableBudgets: number;
   plannedEvents: number;
@@ -176,27 +180,16 @@ export function calculateForecast(input: ForecastInput): ForecastMonth[] {
       (sum, occurrence) => sum + occurrence.amount,
       0,
     );
-    for (const occurrence of fixedOccurrences) {
-      applyToAccount(occurrence.accountId, -occurrence.amount);
-    }
-
-    const variableBudgets = input.variableBudgets
-      .filter((budget) => budget.active)
-      .reduce(
-        (sum, budget) =>
-          sum +
-          (isCurrentMonth
-            ? calculateBudgetProgress(budget, input.transactions, month).remaining
-            : getBudgetPlan(budget, month)),
-        0,
-      );
+    const variableBudgets = getCategoryBudgetRows(
+      input.variableBudgets,
+      input.transactions,
+      month,
+    ).reduce((sum, row) => sum + row.progress.remaining, 0);
     runningSpendable -= variableBudgets;
 
     let savingsContributions = 0;
     for (const goal of input.goals.filter((value) => !value.archived)) {
       if (goalUsed[goal.id]) continue;
-      const targetMonth = goal.targetDate?.slice(0, 7);
-      if (targetMonth && month > targetMonth) continue;
       const contributionState = getEffectiveGoalContribution({
         goal,
         month,
@@ -211,12 +204,20 @@ export function calculateForecast(input: ForecastInput): ForecastMonth[] {
       applyToAccount(goal.linkedAccountId, contribution);
     }
 
+    const prior = isCurrentMonth
+      ? getPriorUnpaid(input.commitments, input.plannedEvents, month, input.transactions)
+      : { occurrences: [], events: [] };
+    const priorUnpaid =
+      prior.occurrences.reduce((sum, item) => sum + item.amount, 0) +
+      prior.events.reduce((sum, item) => sum + item.plannedAmount, 0);
+    for (const occurrence of prior.occurrences)
+      applyToAccount(occurrence.accountId, -occurrence.amount);
     const events = input.plannedEvents.filter(
       (event) => event.date.startsWith(month) && !event.paidTransactionId,
     );
     const plannedEvents = events.reduce((sum, event) => sum + event.plannedAmount, 0);
     const eventFunding: ForecastEventFunding[] = [];
-    for (const event of events) {
+    const applyEvent = (event: PlannedEvent) => {
       const account = accountById.get(event.accountId);
       if (account?.protected) {
         const availableProtected = Math.max(0, protectedByAccount[event.accountId] ?? 0);
@@ -260,7 +261,11 @@ export function calculateForecast(input: ForecastInput): ForecastMonth[] {
       if (event.plannedAmount > 0 && linkedGoal && isGoalCompletionEvent(linkedGoal, event)) {
         goalUsed[linkedGoal.id] = true;
       }
-    }
+    };
+    prior.events.forEach(applyEvent);
+    for (const occurrence of fixedOccurrences)
+      applyToAccount(occurrence.accountId, -occurrence.amount);
+    events.sort((a, b) => a.date.localeCompare(b.date)).forEach(applyEvent);
 
     let debtRepayments = 0;
     for (const debt of input.debts) {
@@ -268,7 +273,7 @@ export function calculateForecast(input: ForecastInput): ForecastMonth[] {
       const scheduled = Math.max(
         0,
         getDebtPaymentPlan(debt, month, input.debtPayments) -
-          (isCurrentMonth ? getDebtActualPayment(debt, month, input.debtPayments) : 0),
+          getDebtActualPayment(debt, month, input.debtPayments),
       );
       const payment = Math.min(scheduled, remaining);
       debtRepayments += payment;
@@ -311,6 +316,7 @@ export function calculateForecast(input: ForecastInput): ForecastMonth[] {
       plannedIncome,
       actualIncome,
       totalMonthIncome,
+      priorUnpaid,
       fixedCommitments,
       variableBudgets,
       plannedEvents,

@@ -1,7 +1,6 @@
 import { format, subDays } from 'date-fns';
 import {
   calculateAccountBalances,
-  calculateBudgetProgress,
   calculateDebtProgress,
   calculateGoalProgress,
   calculateMonthlyFinancialSummary,
@@ -287,10 +286,7 @@ export function createChatGptMarkdown(snapshot: FinanceSnapshot, asOf = new Date
     transactions: snapshot.transactions,
   });
   const spendableBalance = calculateSpendableBalance(snapshot.accounts, balances);
-  const budgetRows = snapshot.variableBudgets.map((budget) => ({
-    budget,
-    progress: calculateBudgetProgress(budget, snapshot.transactions, month),
-  }));
+  const budgetRows = summary.budgetRows;
   const safeToSpend = calculateSafeToSpend({
     spendableBalance,
     remainingFixed: summary.fixed.remainingSpendable,
@@ -298,6 +294,7 @@ export function createChatGptMarkdown(snapshot: FinanceSnapshot, asOf = new Date
     upcomingEvents: summary.events.remainingSpendable,
     remainingSavingsPlan: summary.savings.remaining,
     remainingDebtPlan: summary.debt.remaining,
+    priorUnpaid: summary.priorUnpaid.remainingSpendable,
   });
   const activeScenario = snapshot.salaryScenarios.find(
     (scenario) => scenario.id === snapshot.settingsRecord.activeSalaryScenarioId,
@@ -317,13 +314,15 @@ export function createChatGptMarkdown(snapshot: FinanceSnapshot, asOf = new Date
     debtPayments: snapshot.debtPayments,
     transactions: snapshot.transactions,
   });
-  const recentStart = new Date(asOf);
-  recentStart.setDate(recentStart.getDate() - 30);
+  const recentStart = format(subDays(asOf, 29), 'yyyy-MM-dd');
+  const recentEnd = format(asOf, 'yyyy-MM-dd');
   const recentByCategory = new Map<string, number>();
   snapshot.transactions
     .filter(
       (transaction) =>
-        transaction.type === 'expense' && transaction.date >= format(recentStart, 'yyyy-MM-dd'),
+        transaction.type === 'expense' &&
+        transaction.date >= recentStart &&
+        transaction.date <= recentEnd,
     )
     .forEach((transaction) => {
       const name =
@@ -460,6 +459,12 @@ export function createChatGptMarkdown(snapshot: FinanceSnapshot, asOf = new Date
     '',
     `## Current month — ${formatMonth(month)}`,
     '',
+    ...(summary.priorUnpaid.total
+      ? [
+          `- Unpaid from earlier months: ${summary.priorUnpaid.total} RSD, including ${summary.priorUnpaid.remainingSpendable} RSD reserved from spendable cash. Excluded from this month's plan and included once in the starting forecast.`,
+          '',
+        ]
+      : []),
     '| Bucket | Plan | Actual | Remaining |',
     '|---|---:|---:|---:|',
     `| Income | ${summary.income.planned} | ${summary.income.actual} | ${summary.income.remaining} |`,

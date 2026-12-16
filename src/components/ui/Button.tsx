@@ -7,11 +7,11 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        primary: 'bg-accent text-white shadow-sm hover:brightness-105 dark:text-[#0f1b16]',
+        primary: 'bg-accent text-white hover:brightness-105 dark:text-background',
         secondary: 'bg-surface-2 text-foreground hover:brightness-95 dark:hover:brightness-110',
         outline: 'border bg-surface text-foreground hover:bg-surface-2',
         ghost: 'text-foreground hover:bg-surface-2',
-        danger: 'bg-danger text-white hover:brightness-105',
+        danger: 'bg-danger text-white hover:brightness-105 dark:text-background',
       },
       size: {
         sm: 'min-h-11 rounded-lg px-3 text-xs',

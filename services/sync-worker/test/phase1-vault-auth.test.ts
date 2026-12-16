@@ -507,8 +507,11 @@ describe('Phase 1 challenge and access-session authentication', () => {
     expect(await errorCode(expiredChallenge)).toBe('CHALLENGE_INVALID');
 
     const session = await createAccessSession(fixture);
-    await env.MIRNA_SYNC_DB.prepare(`UPDATE access_sessions SET created_at = ?1, expires_at = ?2`)
-      .bind(expiredAt - 1_000, expiredAt)
+    await env.MIRNA_SYNC_DB.prepare(
+      `UPDATE access_sessions SET created_at = ?1, expires_at = ?2, last_used_at = NULL
+        WHERE vault_id = ?3 AND device_id = ?4`,
+    )
+      .bind(expiredAt - 1_000, expiredAt, fixture.vaultId, fixture.deviceId)
       .run();
     const expiredSession = await SELF.fetch('https://sync.invalid/v1/vault/manifest', {
       headers: {
@@ -519,8 +522,11 @@ describe('Phase 1 challenge and access-session authentication', () => {
     });
     expect(expiredSession.status).toBe(401);
 
-    await env.MIRNA_SYNC_DB.prepare(`UPDATE access_sessions SET expires_at = ?1, revoked_at = NULL`)
-      .bind(Date.now() + 10_000)
+    await env.MIRNA_SYNC_DB.prepare(
+      `UPDATE access_sessions SET expires_at = ?1, revoked_at = NULL
+        WHERE vault_id = ?2 AND device_id = ?3`,
+    )
+      .bind(Date.now() + 10_000, fixture.vaultId, fixture.deviceId)
       .run();
     await env.MIRNA_SYNC_DB.prepare(
       `UPDATE devices SET status = 'revoked', revoked_at = ?1 WHERE device_id = ?2`,

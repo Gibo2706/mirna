@@ -30,5 +30,10 @@ describe('localized value formatting', () => {
 
   it('keeps integer input parsing stable', () => {
     expect(parseIntegerInput('-9.260 RSD')).toBe(-9_260);
+    expect(parseIntegerInput('1.250,00 RSD')).toBe(1250);
+    expect(parseIntegerInput('10 500')).toBe(10500);
+    for (const input of ['12,50', '12.50', '12-50', '1e3', '1.000.00', '9007199254740992']) {
+      expect(parseIntegerInput(input)).toBeNaN();
+    }
   });
 });

@@ -1,6 +1,7 @@
 import {
   addMonths,
   addWeeks,
+  differenceInCalendarDays,
   endOfMonth,
   format,
   getDaysInMonth,
@@ -15,6 +16,7 @@ import type {
   FixedCommitment,
   LedgerTransaction,
   MonthKey,
+  PlannedEvent,
   PlannedIncome,
   PlannedIncomeOccurrence,
 } from './types';
@@ -67,8 +69,11 @@ export function getCommitmentOccurrences(
   }
 
   if (commitment.frequency === 'weekly') {
-    let cursor = parseISO(commitment.startDate);
-    while (isBefore(cursor, monthStart)) cursor = addWeeks(cursor, 1);
+    const start = parseISO(commitment.startDate);
+    let cursor = addWeeks(
+      start,
+      Math.max(0, Math.ceil(differenceInCalendarDays(monthStart, start) / 7)),
+    );
     while (!isAfter(cursor, monthEnd)) {
       dates.push(cursor);
       cursor = addWeeks(cursor, 1);
@@ -104,6 +109,40 @@ export function getAllCommitmentOccurrences(
   return commitments
     .flatMap((commitment) => getCommitmentOccurrences(commitment, month, transactions))
     .sort((left, right) => left.date.localeCompare(right.date));
+}
+
+/** Only dated, still open obligations carry forward. A budget is not a bill. */
+export function getPriorUnpaid(
+  commitments: FixedCommitment[],
+  events: PlannedEvent[],
+  month: MonthKey,
+  transactions: LedgerTransaction[],
+) {
+  const paid = new Set(
+    transactions.filter((t) => t.source === 'commitment').map((t) => t.occurrenceKey),
+  );
+  const occurrences: CommitmentOccurrence[] = [];
+  const cutoff = parseISO(month + '-01');
+  for (const commitment of commitments) {
+    if (!commitment.active) continue;
+    const end = commitment.endDate ? parseISO(commitment.endDate) : cutoff;
+    const step = commitment.frequency === 'yearly' ? 12 : 1;
+    for (
+      let cursor = startOfMonth(parseISO(commitment.startDate));
+      cursor < cutoff && cursor <= end;
+      cursor = addMonths(cursor, step)
+    ) {
+      for (const occurrence of getCommitmentOccurrences(commitment, format(cursor, 'yyyy-MM'))) {
+        if (!paid.has(occurrence.key)) occurrences.push(occurrence);
+      }
+    }
+  }
+  return {
+    occurrences: occurrences.sort((a, b) => a.date.localeCompare(b.date)),
+    events: events
+      .filter((event) => !event.paidTransactionId && event.date < month + '-01')
+      .sort((a, b) => a.date.localeCompare(b.date)),
+  };
 }
 
 export function getNextCommitmentOccurrence(
@@ -146,8 +185,10 @@ export function getPlannedIncomeOccurrences(
       dates = [clampDay(monthStart.getFullYear(), planStart.getMonth(), expectedDay)];
     }
   } else {
-    let cursor = planStart;
-    while (isBefore(cursor, monthStart)) cursor = addWeeks(cursor, 1);
+    let cursor = addWeeks(
+      planStart,
+      Math.max(0, Math.ceil(differenceInCalendarDays(monthStart, planStart) / 7)),
+    );
     while (!isAfter(cursor, monthEnd)) {
       dates.push(cursor);
       cursor = addWeeks(cursor, 1);

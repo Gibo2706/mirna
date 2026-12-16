@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CalendarRange, ChevronDown, Info, TrendingUp } from 'lucide-react';
+import { CalendarRange, ChevronDown } from 'lucide-react';
 import { Link } from 'react-router';
 import {
   Bar,
@@ -12,7 +12,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { FinanceSnapshot } from '@/domain/types';
-import { calculateAccountBalances } from '@/domain/calculations';
+import { calculateAccountBalances, calculateMonthlyActuals } from '@/domain/calculations';
 import { calculateForecast } from '@/domain/forecast';
 import { currentMonthKey, formatMonth } from '@/lib/dates';
 import { formatCompactRsd, formatRsd } from '@/lib/format';
@@ -55,17 +55,15 @@ export const ForecastPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const lowest = [...forecast].sort(
     (left, right) => left.projectedSpendableBalance - right.projectedSpendableBalance,
   )[0];
-  const tightestIsCashDeficit = Boolean(tightest && tightest.projectedSpendableBalance < 0);
-  const tightestHasPlanDeficit = Boolean(tightest && tightest.monthlyPlanBalance < 0);
+  const deposited = calculateMonthlyActuals(
+    snapshot.transactions,
+    snapshot.accounts,
+    currentMonth,
+  ).savingsContributions;
   const chartData = forecast.map((item) => ({
     ...item,
     label: formatMonth(item.month).slice(0, 3),
-    outflow:
-      item.fixedCommitments +
-      item.variableBudgets +
-      item.plannedEvents +
-      item.savingsContributions +
-      item.debtRepayments,
+    outflow: item.priorUnpaid + item.plannedExpenses + item.savingsContributions,
   }));
   const hasPlan =
     snapshot.plannedIncomes.some((value) => value.active) ||
@@ -103,20 +101,18 @@ export const ForecastPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     return (
       <main className="screen">
         <PageHeader
-          eyebrow="Narednih 12 meseci"
           title="Prognoza"
           description="Šta vas čeka u narednih 12 meseci po trenutnom planu."
         />
         <section className="border-dashed py-10 text-center">
           <CalendarRange className="mx-auto text-muted" size={28} />
-          <h2 className="mt-4 text-lg font-bold">Prognoza još nema dovoljno plana</h2>
-          <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-muted">
-            Dodajte prihod i nekoliko planiranih troškova. Mirna neće prikazivati prazan grafikon
-            kao da već postoji koristan signal.
+          <h2 className="mt-4 text-lg font-bold">Dodajte prvi plan za prognozu</h2>
+          <p className="mt-2 text-sm leading-6 text-muted">
+            Počnite od prihoda i redovnih troškova.
           </p>
           <Link
             to="/more"
-            className="mt-5 inline-flex min-h-11 items-center rounded-xl bg-accent px-4 text-sm font-semibold text-white"
+            className="mt-5 inline-flex min-h-11 items-center rounded-xl bg-accent px-4 text-sm font-semibold text-white dark:text-background"
           >
             Postavi plan
           </Link>
@@ -127,16 +123,11 @@ export const ForecastPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
 
   return (
     <main className="screen">
-      <PageHeader
-        eyebrow="Narednih 12 meseci"
-        title="Prognoza"
-        description="Kako se raspoloživi novac menja kroz narednih 12 meseci."
-      />
-
-      <section className="finance-section mb-5 grid gap-4 sm:grid-cols-2">
+      <PageHeader title="Prognoza" />
+      <section className="mb-6 grid items-end gap-3 sm:grid-cols-2 sm:gap-x-6">
         <Field label="Scenario plate">
           <Select value={scenarioId} onChange={(event) => void selectScenario(event.target.value)}>
-            <option value="">Osnovni plan — bez scenarija</option>
+            <option value="">Osnovni plan</option>
             {snapshot.salaryScenarios.map((value) => (
               <option key={value.id} value={value.id}>
                 {value.name} — {formatRsd(value.monthlyAmount)}
@@ -144,20 +135,18 @@ export const ForecastPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             ))}
           </Select>
         </Field>
-        <Field label="Scenario važi od meseca" hint="Uključujući izabrani mesec.">
-          <Input
-            type="month"
-            value={scenario?.startMonth ?? currentMonth}
-            disabled={!scenario}
-            onChange={(event) => void updateScenarioStart(event.target.value)}
-          />
-        </Field>
-        <div className="flex items-start gap-2 border-t pt-3 text-sm sm:col-span-2">
-          <Info size={17} className="mt-0.5 shrink-0 text-accent" />
-          <p>
-            Scenario utiče samo na prognozu. Mesečni plan i stvarne transakcije ostaju nepromenjeni.
-          </p>
-        </div>
+        {scenario && (
+          <Field label="Scenario važi od meseca">
+            <Input
+              type="month"
+              value={scenario.startMonth}
+              onChange={(event) => void updateScenarioStart(event.target.value)}
+            />
+          </Field>
+        )}
+        <p className="text-xs leading-5 text-muted sm:col-span-2">
+          Izbor scenarija menja samo prognozu za narednih 12 meseci.
+        </p>
       </section>
       {error ? (
         <p role="alert" className="mb-5 rounded-xl bg-danger-soft p-3 text-sm text-danger">
@@ -165,61 +154,50 @@ export const ForecastPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         </p>
       ) : null}
 
-      <div className="grid gap-5 border-y py-5 sm:grid-cols-2">
-        <section
-          className={
-            tightestIsCashDeficit
-              ? 'p-3 text-danger'
-              : tightestHasPlanDeficit
-                ? 'p-3 text-warning'
-                : ''
-          }
-        >
-          <p className="text-xs font-bold  text-muted">Najslabiji mesečni saldo</p>
-          <div className="mt-2 flex items-center gap-2">
-            {tightestHasPlanDeficit ? (
-              <AlertTriangle className={tightestIsCashDeficit ? 'text-danger' : 'text-warning'} />
-            ) : (
-              <TrendingUp className="text-accent" />
-            )}
-            <div>
-              <p className="font-extrabold capitalize">
-                {tightest ? formatMonth(tightest.month) : '—'}
-              </p>
-              <p className="money text-sm text-muted">
-                Saldo plana {tightest ? formatRsd(tightest.monthlyPlanBalance) : '—'}
-              </p>
-            </div>
-          </div>
-        </section>
-        <section>
-          <p className="text-xs font-bold  text-muted">Najniže raspoloživo stanje</p>
-          <div className="mt-2 flex items-center gap-2">
-            <CalendarRange className="text-accent" />
-            <div>
-              <p className="font-extrabold capitalize">
-                {lowest ? formatMonth(lowest.month) : '—'}
-              </p>
-              <p
-                className={`money text-sm ${lowest?.projectedSpendableBalance < 0 ? 'text-danger' : 'text-muted'}`}
-              >
-                {lowest ? formatRsd(lowest.projectedSpendableBalance) : '—'}
-              </p>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <section className="mt-5">
+      <dl className="grid gap-5 border-y py-5 sm:grid-cols-2">
         <div>
-          <h2 className="font-bold">Prilivi, planirani odlivi i stanje</h2>
-          <p className="mt-1 text-xs text-muted">
-            Zeleno: prihod · sivo: odlivi i alokacije · linija: raspoloživi novac
-          </p>
+          <dt className="text-sm font-semibold text-muted">Najniže stanje na kraju meseca</dt>
+          <dd className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span
+              className={`money text-2xl font-extrabold ${lowest.projectedSpendableBalance < 0 ? 'text-danger' : ''}`}
+            >
+              {formatRsd(lowest.projectedSpendableBalance)}
+            </span>
+            <span className="text-sm capitalize">{formatMonth(lowest.month)}</span>
+          </dd>
         </div>
-        <div className="mt-4 h-80 w-full" aria-label="Grafik prognoze za 12 meseci">
+        <div>
+          <dt className="text-sm font-semibold text-muted">Najniži saldo plana</dt>
+          <dd className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span
+              className={`money text-2xl font-extrabold ${tightest.monthlyPlanBalance < 0 ? 'text-warning' : ''}`}
+            >
+              {formatRsd(tightest.monthlyPlanBalance)}
+            </span>
+            <span className="text-sm capitalize">{formatMonth(tightest.month)}</span>
+          </dd>
+        </div>
+      </dl>
+
+      <section className="mt-6">
+        <h2 className="text-lg font-bold">Kretanje novca</h2>
+        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs font-semibold text-muted">
+          <span className="flex items-center gap-1.5">
+            <span className="size-2.5 bg-accent" />
+            Očekivani prihod
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="size-2.5 bg-muted/70" />
+            Planirani odlivi
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-0.5 w-4 bg-warning" />
+            Stanje
+          </span>
+        </div>
+        <div className="mt-4 h-56 w-full sm:h-72" aria-label="Grafik prognoze za 12 meseci">
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={chartData} margin={{ left: -15, right: 4, top: 8 }}>
+            <ComposedChart data={chartData} margin={{ left: -4, right: 4, top: 8 }}>
               <CartesianGrid vertical={false} stroke="var(--border)" />
               <XAxis
                 dataKey="label"
@@ -244,15 +222,16 @@ export const ForecastPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 }}
               />
               <Bar
-                dataKey="totalMonthIncome"
-                name="Prihod"
+                dataKey="plannedIncome"
+                name="Očekivani prihod"
                 fill="var(--accent)"
                 radius={[5, 5, 0, 0]}
               />
               <Bar
                 dataKey="outflow"
                 name="Planirani odlivi"
-                fill="var(--border)"
+                fill="var(--muted)"
+                fillOpacity={0.7}
                 radius={[5, 5, 0, 0]}
               />
               <Line
@@ -280,7 +259,7 @@ export const ForecastPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             return (
               <button
                 key={item.month}
-                className="w-full p-4 text-left"
+                className="w-full py-4 text-left hover:bg-surface-2"
                 onClick={() => setExpanded(isExpanded ? null : item.month)}
                 aria-expanded={isExpanded}
               >
@@ -291,7 +270,8 @@ export const ForecastPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   <div className="min-w-0 flex-1">
                     <p className="font-bold capitalize">{formatMonth(item.month)}</p>
                     <p className="money text-xs text-muted">
-                      saldo plana {formatRsd(item.monthlyPlanBalance)}
+                      {item.month === currentMonth ? 'Saldo do kraja meseca' : 'Saldo plana'}{' '}
+                      {formatRsd(item.monthlyPlanBalance)}
                     </p>
                   </div>
                   <div className="text-right">
@@ -315,12 +295,29 @@ export const ForecastPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 </div>
                 {isExpanded ? (
                   <div className="mt-4 grid grid-cols-2 gap-2 border-b py-3 text-xs sm:grid-cols-4">
+                    {item.month === currentMonth && (
+                      <p className="col-span-2 text-sm leading-6 sm:col-span-4">
+                        Primljeno <strong className="money">{formatRsd(item.actualIncome)}</strong>
+                        {' · '}Uplaćeno u štednju{' '}
+                        <strong className="money">{formatRsd(deposited)}</strong>
+                        <span className="mt-1 block text-muted">
+                          Prognoza računa samo preostale uplate i isplate.
+                        </span>
+                      </p>
+                    )}
                     {[
-                      ['Prihod meseca', item.totalMonthIncome],
+                      [
+                        item.month === currentMonth ? 'Očekivani prihod' : 'Prihod meseca',
+                        item.plannedIncome,
+                      ],
+                      ...(item.priorUnpaid > 0 ? [['Iz ranijih meseci', item.priorUnpaid]] : []),
                       ['Fiksno', item.fixedCommitments],
                       ['Promenljivo', item.variableBudgets],
                       ['Događaji', item.plannedEvents],
-                      ['Štednja', item.savingsContributions],
+                      [
+                        item.month === currentMonth ? 'Još za štednju' : 'Štednja',
+                        item.savingsContributions,
+                      ],
                       ['Dugovi', item.debtRepayments],
                       ['Zaštićeno stanje', item.projectedProtectedBalance],
                       ['Ukupan keš', item.projectedTotalCash],

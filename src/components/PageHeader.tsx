@@ -11,7 +11,7 @@ export const PageHeader = ({
   action?: ReactNode;
 }) => (
   <header
-    className="mobile-safe-top mb-7 flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"
+    className="mobile-safe-top mb-5 flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
     data-testid="page-header"
   >
     <div className="min-w-0">

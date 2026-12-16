@@ -186,7 +186,7 @@ try {
   await page.clock.setFixedTime(new Date(fixture.frozenAt));
   process.stdout.write('Importing the synthetic v3 backup through onboarding…\n');
   await page.goto(baseUrl, { waitUntil: 'networkidle' });
-  await page.getByRole('heading', { name: /Planiraj\. Beleži/ }).waitFor();
+  await page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }).waitFor();
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
   await page.getByRole('button', { name: /Uvezi backup/ }).click();

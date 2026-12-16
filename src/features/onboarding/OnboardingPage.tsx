@@ -2,16 +2,15 @@ import { useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
   Database,
   FileJson,
   LockKeyhole,
   Plus,
   ShieldCheck,
-  Sparkles,
+  FileInput,
   WalletCards,
 } from 'lucide-react';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import type { FinanceSnapshot } from '@/domain/types';
 import { updateSettings } from '@/db/commands';
 import { Button } from '@/components/ui/Button';
@@ -41,10 +40,22 @@ interface BudgetDraft {
   amount: number;
 }
 
+// These steps use navigation buttons instead of native form submission.
+const validInputs = (button: HTMLButtonElement) => {
+  const firstInvalid = button.closest('main')?.querySelector<HTMLInputElement>('input:invalid');
+  return firstInvalid?.reportValidity() ?? true;
+};
+
 const optionalInteger = (value: string): number | undefined =>
   value.trim() ? parseIntegerInput(value) : undefined;
 
-export const OnboardingPage = ({ snapshot }: { snapshot?: FinanceSnapshot | null }) => {
+export const OnboardingPage = ({
+  snapshot,
+  syncEnabled = false,
+}: {
+  snapshot?: FinanceSnapshot | null;
+  syncEnabled?: boolean;
+}) => {
   const navigate = useNavigate();
   const backupInputRef = useRef<HTMLInputElement>(null);
   const hasPendingSetup = Boolean(
@@ -142,35 +153,46 @@ export const OnboardingPage = ({ snapshot }: { snapshot?: FinanceSnapshot | null
   if (step === 'welcome') {
     return (
       <OnboardingShell>
-        <div className="flex min-h-[calc(100dvh-4rem)] flex-col justify-center">
-          <div className="flex items-center gap-3">
-            <div className="grid size-12 place-items-center rounded-2xl bg-foreground text-lg font-black text-background">
-              M
-            </div>
-            <p className="text-sm font-extrabold tracking-[0.14em]">MIRNA</p>
+        <div className="mx-auto flex min-h-[calc(100dvh-4rem)] max-w-md flex-col justify-center">
+          <div className="flex items-center gap-3 text-xl font-extrabold tracking-tight">
+            <img src="/app-icon.svg" width="40" height="40" alt="" />
+            Mirna
           </div>
-          <h1 className="mt-10 max-w-lg text-4xl font-extrabold leading-[1.08] tracking-[-0.045em] sm:text-5xl">
-            Planiraj. Beleži. Znaj šta te čeka.
+          <h1 className="mt-10 text-3xl leading-tight font-extrabold tracking-tight sm:text-4xl">
+            Koliko vam ostaje do kraja meseca?
           </h1>
-          <div className="mt-8 grid gap-5 sm:grid-cols-3">
-            {[
-              ['Planirano', 'šta očekuješ'],
-              ['Stvarno', 'šta se zaista desilo'],
-              ['Prognoza', 'šta te čeka po trenutnom planu'],
-            ].map(([title, description]) => (
-              <div key={title} className="border-l-2 border-accent pl-4">
-                <h2 className="font-bold">{title}</h2>
-                <p className="mt-1 text-sm leading-6 text-muted">{description}</p>
+          <p className="mt-4 leading-7 text-muted">
+            Unesite stanje na računu i šta još treba da platite. Mirna će uračunati i novac koji
+            planirate da uštedite.
+          </p>
+          <section className="my-8 text-sm">
+            <h2 className="mb-2 font-bold">Primer obračuna</h2>
+            <dl className="divide-y border-t">
+              <div className="flex justify-between gap-2 py-3">
+                <dt>Raspoloživo</dt>
+                <dd className="money font-semibold">80.000 RSD</dd>
               </div>
-            ))}
-          </div>
-          <Button
-            className="mt-10 w-full sm:w-auto sm:self-start"
-            size="lg"
-            onClick={() => setStep('privacy')}
-          >
+              <div className="flex justify-between gap-2 py-3">
+                <dt>Troškovi i štednja</dt>
+                <dd className="money font-semibold">−55.000 RSD</dd>
+              </div>
+              <div className="flex flex-wrap justify-between gap-2 py-3 font-extrabold text-accent">
+                <dt>Ostaje za trošenje</dt>
+                <dd className="money">25.000 RSD</dd>
+              </div>
+            </dl>
+          </section>
+          <Button size="lg" onClick={() => setStep('privacy')}>
             Nastavi <ArrowRight size={19} />
           </Button>
+          {syncEnabled && (
+            <Link
+              to="/more/sync"
+              className="mt-3 flex min-h-11 items-center justify-center text-sm font-bold text-accent hover:underline"
+            >
+              Poveži uređaj ili obnovi podatke
+            </Link>
+          )}
         </div>
       </OnboardingShell>
     );
@@ -180,29 +202,24 @@ export const OnboardingPage = ({ snapshot }: { snapshot?: FinanceSnapshot | null
     return (
       <OnboardingShell>
         {back('welcome')}
-        <div className="mx-auto max-w-xl py-8 text-center">
-          <span className="mx-auto grid size-16 place-items-center rounded-2xl bg-accent-soft text-accent">
-            <LockKeyhole size={29} />
-          </span>
-          <h1 className="mt-7 text-3xl font-extrabold tracking-tight">
-            Vaši finansijski podaci ostaju na ovom uređaju.
+        <div className="mx-auto max-w-md py-10">
+          <LockKeyhole className="text-accent" size={28} />
+          <h1 className="mt-6 text-3xl leading-tight font-extrabold tracking-tight">
+            {syncEnabled
+              ? 'Vi birate gde se čuvaju podaci.'
+              : 'Vaši finansijski podaci ostaju na ovom uređaju.'}
           </h1>
-          <p className="mx-auto mt-3 max-w-lg leading-7 text-muted">
-            Mirna je local-first aplikacija. Ne traži nalog, ne povezuje banku i nema cloud
-            sinhronizaciju.
+          <p className="mt-5 leading-7">
+            Mirna čuva podatke u ovom pregledaču. Ne traži nalog ni pristup banci.
           </p>
-          <div className="mt-7 grid gap-3 text-left sm:grid-cols-3">
-            {['Bez naloga', 'Bez bankovne veze', 'Bez cloud sync-a'].map((label) => (
-              <div
-                key={label}
-                className="flex items-center gap-2 rounded-xl bg-surface-2 p-3 text-sm font-semibold"
-              >
-                <Check size={17} className="text-accent" /> {label}
-              </div>
-            ))}
-          </div>
-          <p className="mt-7 text-sm leading-6 text-muted">
-            JSON backup je način oporavka pri promeni telefona ili brisanju browser podataka.
+          {syncEnabled && (
+            <p className="mt-4 leading-7">
+              Ako uključite sinhronizaciju, Mirna šifruje podatke na uređaju pre slanja na server.
+            </p>
+          )}
+          <p className="mt-4 leading-7 text-muted">
+            Pre brisanja podataka pregledača ili promene telefona sačuvajte rezervnu kopiju (JSON)
+            na sigurnom mestu.
           </p>
           <Button className="mt-8 w-full" size="lg" onClick={() => setStep('choice')}>
             Razumem, nastavi
@@ -216,27 +233,24 @@ export const OnboardingPage = ({ snapshot }: { snapshot?: FinanceSnapshot | null
     return (
       <OnboardingShell>
         {back('privacy')}
-        <p className="text-sm font-semibold text-accent">Početak</p>
-        <h1 className="mt-1 text-3xl font-extrabold tracking-tight">Kako želite da krenete?</h1>
-        <p className="mt-2 text-muted">Izaberite put koji odgovara onome što već imate.</p>
-        <div className="mt-7 grid gap-3">
+        <h1 className="mt-5 text-3xl font-extrabold tracking-tight">Kako želite da počnete?</h1>
+        <div className="mt-7 divide-y border-y">
           <Choice
             icon={WalletCards}
             title="Kreni od osnova"
-            description="Postavi stanje računa i osnovni mesečni prihod."
+            description="Unesite stanje računa i mesečni prihod."
             onClick={() => setStep('basic')}
-            primary
           />
           <Choice
             icon={Database}
             title="Uvezi backup"
-            description="Već koristiš Mirnu ili imaš raniju kopiju podataka."
+            description="Vratite podatke iz Mirnine JSON kopije."
             onClick={() => setStep('backup')}
           />
           <Choice
-            icon={Sparkles}
+            icon={FileInput}
             title="Već imam finansijski plan"
-            description="Prenesi plan iz razgovora sa ChatGPT-om, Claude-om, Gemini-jem ili drugim AI alatom."
+            description="Uvezite plan koji ste pripremili uz AI pomoć."
             onClick={() => setStep('blueprint')}
           />
         </div>
@@ -339,7 +353,8 @@ export const OnboardingPage = ({ snapshot }: { snapshot?: FinanceSnapshot | null
           className="mt-7 w-full"
           size="lg"
           disabled={!accountName.trim() || currentBalance < 0}
-          onClick={() => {
+          onClick={(event) => {
+            if (!validInputs(event.currentTarget)) return;
             setError('');
             setStep('budget');
           }}
@@ -424,7 +439,12 @@ export const OnboardingPage = ({ snapshot }: { snapshot?: FinanceSnapshot | null
           </p>
         ) : null}
         <div className="mt-7 grid gap-3 sm:grid-cols-2">
-          <Button size="lg" onClick={() => setStep('goal')}>
+          <Button
+            size="lg"
+            onClick={(event) => {
+              if (validInputs(event.currentTarget)) setStep('goal');
+            }}
+          >
             Nastavi
           </Button>
           <Button
@@ -516,7 +536,13 @@ export const OnboardingPage = ({ snapshot }: { snapshot?: FinanceSnapshot | null
         ) : null}
         {error ? <ErrorMessage>{error}</ErrorMessage> : null}
         <div className="mt-7 grid gap-3 sm:grid-cols-2">
-          <Button size="lg" disabled={saving} onClick={() => void commitSetup()}>
+          <Button
+            size="lg"
+            disabled={saving}
+            onClick={(event) => {
+              if (validInputs(event.currentTarget)) void commitSetup();
+            }}
+          >
             {saving ? 'Čuvam…' : 'Nastavi na vodič'}
           </Button>
           <Button
@@ -679,34 +705,22 @@ const Choice = ({
   title,
   description,
   onClick,
-  primary = false,
 }: {
   icon: typeof WalletCards;
   title: string;
   description: string;
   onClick: () => void;
-  primary?: boolean;
 }) => (
   <button
-    className={`group flex min-h-24 items-center gap-4 rounded-2xl border p-4 text-left transition active:scale-[0.99] ${
-      primary ? 'bg-foreground text-background' : 'bg-surface hover:bg-surface-2'
-    }`}
+    className="flex min-h-20 w-full items-center gap-4 py-5 text-left transition-colors hover:bg-surface-2"
     onClick={onClick}
   >
-    <span
-      className={`grid size-11 shrink-0 place-items-center rounded-xl ${
-        primary ? 'bg-accent text-white' : 'bg-surface-2 text-muted'
-      }`}
-    >
-      <Icon size={20} />
-    </span>
+    <Icon size={21} className="shrink-0 text-accent" />
     <span className="min-w-0 flex-1">
       <span className="block font-bold">{title}</span>
-      <span className={`mt-1 block text-sm leading-5 ${primary ? 'opacity-70' : 'text-muted'}`}>
-        {description}
-      </span>
+      <span className="mt-1 block text-sm leading-5 text-muted">{description}</span>
     </span>
-    <ArrowRight className={primary ? 'opacity-70' : 'text-muted'} size={19} />
+    <ArrowRight className="shrink-0 text-muted" size={19} />
   </button>
 );
 

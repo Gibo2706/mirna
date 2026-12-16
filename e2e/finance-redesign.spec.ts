@@ -6,7 +6,7 @@ import {
 } from '../src/tests/fixtures/syntheticFinanceFixture';
 import type { LedgerTransaction } from '../src/domain/types';
 
-const seed = async (page: Page, funded = false) => {
+const seed = async (page: Page, funded = false, overdue = false) => {
   await page.clock.install({ time: new Date('2032-07-28T12:00:00+02:00') });
   await page.goto('/');
   await page.getByRole('button', { name: 'Nastavi' }).click();
@@ -43,7 +43,7 @@ const seed = async (page: Page, funded = false) => {
       accountId: checking.id,
       frequency: 'monthly',
       dueDay: 28,
-      startDate: '2032-07-01',
+      startDate: overdue ? '2032-06-01' : '2032-07-01',
       endDate: undefined,
     },
   ];
@@ -118,6 +118,50 @@ const manual = async (page: Page, type: 'Transfer' | 'Trošak', amount: string, 
   await expect(page.getByRole('dialog')).toHaveCount(0);
 };
 
+test('unpaid rent stays reserved, late payment posts today and a smaller salary closes the plan', async ({
+  page,
+}) => {
+  await seed(page, false, true);
+  const available = page.getByRole('button', { name: /Bezbedno za trošenje/ });
+  await expect(available).toContainText('20.000');
+  await available.click();
+  await expect(page.getByText('Iz ranijih meseci').locator('..')).toContainText('−30.000 RSD');
+  await page.getByRole('button', { name: 'Zatvori', exact: true }).click();
+  await nav(page, 'Prognoza');
+  const july = page.getByRole('button', { name: /jul 2032/i });
+  await july.click();
+  await expect(july.getByText('Iz ranijih meseci').locator('..')).toContainText('30.000 RSD');
+  await nav(page, 'Mesec');
+  const late = page.getByText(/Neplaćeno iz ranijih meseci/);
+  await late.click();
+  await page.getByRole('button', { name: 'Zabeleži', exact: true }).click();
+  await page.getByRole('button', { name: 'Potvrdi plaćanje', exact: true }).click();
+  await expect(late).toHaveCount(0);
+  expect(await ledger(page)).toMatchObject([
+    { occurrenceKey: 'rent:2032-06-28', date: '2032-07-28', amount: 30000 },
+  ]);
+  await expect(page.getByRole('row', { name: /^Obaveze / }).getByRole('cell')).toHaveText([
+    '30.000',
+    '30.000',
+    '30.000',
+  ]);
+  await page.getByRole('button', { name: 'Primljeno', exact: true }).click();
+  await page.getByLabel('Iznos (RSD)', { exact: true }).fill('90000');
+  await page.getByRole('button', { name: 'Potvrdi prijem' }).click();
+  await expect(
+    page
+      .getByRole('row', { name: /^Prihod / })
+      .getByRole('cell')
+      .last(),
+  ).toHaveText('0');
+  await nav(page, 'Prognoza');
+  await july.click();
+  await expect(july.getByText('Očekivani prihod').locator('..')).toContainText('0 RSD');
+  await expect(july).toContainText('110.000 RSD');
+  await page.goto('/');
+  await expect(available).toContainText('110.000');
+});
+
 test('FAB and goal deposits agree; withdrawal preserves target and cash totals', async ({
   page,
 }) => {
@@ -127,6 +171,16 @@ test('FAB and goal deposits agree; withdrawal preserves target and cash totals',
   expect(movement(rows, checking.id)).toBe(-10000);
   expect(movement(rows, savings.id)).toBe(10000);
   expect(totals(rows)).toEqual({ income: 0, expense: 0 });
+  const available = page.getByRole('button', { name: /Bezbedno za trošenje/ });
+  await expect(available).toContainText('50.000');
+  await available.click();
+  await expect(page.getByText('Još za štednju').locator('..')).toContainText('−10.000 RSD');
+  await page.getByRole('button', { name: 'Zatvori', exact: true }).click();
+  await nav(page, 'Prognoza');
+  const july = page.getByRole('button', { name: /jul 2032/i });
+  await july.click();
+  await expect(july).toContainText('Uplaćeno u štednju 10.000 RSD');
+  await expect(july.getByText('Još za štednju').locator('..')).toContainText('10.000 RSD');
   await nav(page, 'Ciljevi');
   const row = page.getByTestId('goal-row');
   await expect(row).toContainText('10.000 RSD');
@@ -177,9 +231,9 @@ test('linking an existing rent expense changes classification without duplicatin
   await expect(
     page
       .getByRole('region', { name: 'Plan i stvarno stanje' })
-      .getByText('Fiksno', { exact: true })
-      .locator('..'),
-  ).toContainText('30.000');
+      .getByRole('row', { name: /^Obaveze / })
+      .getByRole('cell'),
+  ).toHaveText(['30.000', '30.000', '0']);
   await expect(page.getByText('Završeno', { exact: true })).toBeVisible();
 });
 
@@ -283,4 +337,35 @@ test('responsive finance screens and sheets at all requested mobile widths', asy
       fullPage: true,
     });
   }
+});
+
+test('zero skips one budget month and editing another month preserves both overrides', async ({
+  page,
+}) => {
+  await seed(page);
+  await nav(page, 'Više');
+  await page.getByRole('link', { name: /Promenljivi budžeti/ }).click();
+  await page.getByRole('button', { name: 'Novi budžet' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Naziv').fill('Prevoz');
+  const monthly = dialog.getByLabel('Podrazumevani mesečni iznos');
+  await monthly.fill('12,50');
+  await expect(dialog.getByRole('alert')).toContainText('ceo iznos');
+  await dialog.getByRole('button', { name: 'Sačuvaj budžet' }).click();
+  await expect(monthly).toHaveValue('12,50');
+  await monthly.fill('9.000,00 RSD');
+  await expect(monthly).toHaveValue('9000');
+  const amount = dialog.getByLabel(/Poseban iznos/);
+  const month = dialog.locator('input[type="month"]');
+  await amount.fill('0');
+  await month.fill('2032-08');
+  await amount.fill('3000');
+  await dialog.getByRole('button', { name: 'Sačuvaj budžet' }).click();
+  await page.getByRole('button', { name: 'Detalji budžeta Prevoz' }).click();
+  await dialog.getByRole('button', { name: 'Izmeni' }).click();
+  await expect(amount).toHaveValue('0');
+  await month.fill('2032-08');
+  await expect(amount).toHaveValue('3000');
+  await month.fill('2032-09');
+  await expect(amount).toHaveValue('');
 });

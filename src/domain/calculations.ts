@@ -1,6 +1,10 @@
 import { differenceInCalendarMonths, endOfMonth, isBefore, parseISO, startOfMonth } from 'date-fns';
 import { getGoalLifecycle } from './goals';
-import { getAllCommitmentOccurrences, getAllPlannedIncomeOccurrences } from './recurrence';
+import {
+  getAllCommitmentOccurrences,
+  getAllPlannedIncomeOccurrences,
+  getPriorUnpaid,
+} from './recurrence';
 import { classifySavingsTransfer } from './savingsTransfers';
 import type {
   Account,
@@ -162,6 +166,10 @@ export function calculateBudgetProgress(
 ): BudgetProgress {
   const plan = getBudgetPlan(budget, month);
   const actual = calculateBudgetActual(budget, transactions, month);
+  return budgetProgressForAmounts(plan, actual);
+}
+
+function budgetProgressForAmounts(plan: number, actual: number): BudgetProgress {
   return {
     plan,
     actual,
@@ -169,6 +177,33 @@ export function calculateBudgetProgress(
     overBudget: Math.max(0, actual - plan),
     percentage: plan === 0 ? (actual > 0 ? 100 : 0) : Math.round((actual / plan) * 100),
   };
+}
+
+/** Expenses identify a category, not an individual budget within it. */
+export function getCategoryBudgetRows(
+  budgets: VariableBudget[],
+  transactions: LedgerTransaction[],
+  month: MonthKey,
+) {
+  const groups = new Map<string, VariableBudget[]>();
+  for (const budget of budgets) {
+    if (!budget.active) continue;
+    const group = groups.get(budget.categoryId) ?? [];
+    group.push(budget);
+    groups.set(budget.categoryId, group);
+  }
+  return Array.from(groups.values(), (group) => {
+    const plan = group.reduce((sum, budget) => sum + getBudgetPlan(budget, month), 0);
+    const actual = calculateBudgetActual(group[0], transactions, month);
+    return {
+      budget: {
+        id: group[0].categoryId,
+        categoryId: group[0].categoryId,
+        name: group.map((budget) => budget.name).join(' + '),
+      },
+      progress: budgetProgressForAmounts(plan, actual),
+    };
+  });
 }
 
 export function getGoalContributionPlan(goal: SavingsGoal, month: MonthKey): number {
@@ -423,6 +458,8 @@ export interface MonthlyFinancialSummary {
   plannedSavingsAllocation: number;
   plannedCashOutflow: number;
   plannedFreeCash: number;
+  budgetRows: ReturnType<typeof getCategoryBudgetRows>;
+  priorUnpaid: ReturnType<typeof getPriorUnpaid> & { total: number; remainingSpendable: number };
   remainingSpendableObligations: number;
 }
 
@@ -438,10 +475,7 @@ export function calculateMonthlyFinancialSummary(input: {
   events: PlannedEvent[];
   transactions: LedgerTransaction[];
 }): MonthlyFinancialSummary {
-  const transactionsById = new Map(
-    input.transactions.map((transaction) => [transaction.id, transaction]),
-  );
-  const accountsById = new Map(input.accounts.map((account) => [account.id, account]));
+  const prior = getPriorUnpaid(input.commitments, input.events, input.month, input.transactions);
   const accountBalances = calculateAccountBalances(input.accounts, input.transactions);
   const incomeOccurrences = getAllPlannedIncomeOccurrences(
     input.plannedIncomes,
@@ -465,12 +499,9 @@ export function calculateMonthlyFinancialSummary(input: {
     transactions.reduce((sum, transaction) => sum + transaction.amount, 0);
 
   const plannedIncome = incomeOccurrences.reduce((sum, occurrence) => sum + occurrence.amount, 0);
-  const receivedPlannedIncome = incomeOccurrences.reduce((sum, occurrence) => {
-    const transaction = occurrence.receivedTransactionId
-      ? transactionsById.get(occurrence.receivedTransactionId)
-      : undefined;
-    return sum + (transaction?.amount ?? 0);
-  }, 0);
+  const remainingIncome = incomeOccurrences
+    .filter((occurrence) => !occurrence.receivedTransactionId)
+    .reduce((sum, occurrence) => sum + occurrence.amount, 0);
   const actualIncome = monthTransactions
     .filter((transaction) => transaction.type === 'income')
     .reduce((sum, transaction) => sum + transaction.amount, 0);
@@ -486,16 +517,8 @@ export function calculateMonthlyFinancialSummary(input: {
   const remainingFixed = commitmentOccurrences
     .filter((occurrence) => !occurrence.paidTransactionId)
     .reduce((sum, occurrence) => sum + occurrence.amount, 0);
-  const remainingSpendableFixed = commitmentOccurrences
-    .filter(
-      (occurrence) =>
-        !occurrence.paidTransactionId && !accountsById.get(occurrence.accountId)?.protected,
-    )
-    .reduce((sum, occurrence) => sum + occurrence.amount, 0);
-
-  const budgetProgress = input.variableBudgets
-    .filter((budget) => budget.active)
-    .map((budget) => calculateBudgetProgress(budget, input.transactions, input.month));
+  const budgetRows = getCategoryBudgetRows(input.variableBudgets, input.transactions, input.month);
+  const budgetProgress = budgetRows.map((row) => row.progress);
   const plannedVariable = budgetProgress.reduce((sum, progress) => sum + progress.plan, 0);
   const actualVariable = sumTransactions(expenseClassification.variable);
   const remainingVariable = budgetProgress.reduce((sum, progress) => sum + progress.remaining, 0);
@@ -530,33 +553,39 @@ export function calculateMonthlyFinancialSummary(input: {
     input.month,
   ).savingsContributions;
   const remainingSavings = goalRows.reduce((sum, row) => sum + row.remaining, 0);
-  const remainingContributionsByAccount = new Map<string, number>();
+  // A protected dinar can fund just one payment, even if several plans share an account.
+  const protectedFunds = new Map(
+    input.accounts
+      .filter((account) => account.protected && !account.archived)
+      .map((account) => [account.id, Math.max(0, accountBalances[account.id] ?? 0)]),
+  );
   for (const row of goalRows) {
-    remainingContributionsByAccount.set(
-      row.linkedAccountId,
-      (remainingContributionsByAccount.get(row.linkedAccountId) ?? 0) + row.remaining,
-    );
-  }
-  const protectedEventsByAccount = new Map<string, number>();
-  let remainingSpendableEvents = 0;
-  for (const event of unpaidEvents) {
-    if (!accountsById.get(event.accountId)?.protected) {
-      remainingSpendableEvents += event.plannedAmount;
-      continue;
+    if (protectedFunds.has(row.linkedAccountId)) {
+      protectedFunds.set(
+        row.linkedAccountId,
+        (protectedFunds.get(row.linkedAccountId) ?? 0) + row.remaining,
+      );
     }
-    protectedEventsByAccount.set(
-      event.accountId,
-      (protectedEventsByAccount.get(event.accountId) ?? 0) + event.plannedAmount,
-    );
   }
-  for (const [accountId, amount] of protectedEventsByAccount) {
-    remainingSpendableEvents += Math.max(
-      0,
-      amount -
-        Math.max(0, accountBalances[accountId] ?? 0) -
-        (remainingContributionsByAccount.get(accountId) ?? 0),
-    );
-  }
+  const reserve = (accountId: string, amount: number) => {
+    const available = protectedFunds.get(accountId) ?? 0;
+    const covered = Math.min(amount, available);
+    if (covered > 0) protectedFunds.set(accountId, available - covered);
+    return amount - covered;
+  };
+  const priorTotal =
+    prior.occurrences.reduce((sum, item) => sum + item.amount, 0) +
+    prior.events.reduce((sum, item) => sum + item.plannedAmount, 0);
+  const priorSpendable =
+    prior.occurrences.reduce((sum, item) => sum + reserve(item.accountId, item.amount), 0) +
+    prior.events.reduce((sum, item) => sum + reserve(item.accountId, item.plannedAmount), 0);
+  const remainingSpendableFixed = commitmentOccurrences
+    .filter((item) => !item.paidTransactionId)
+    .reduce((sum, item) => sum + reserve(item.accountId, item.amount), 0);
+  const remainingSpendableEvents = unpaidEvents.reduce(
+    (sum, item) => sum + reserve(item.accountId, item.plannedAmount),
+    0,
+  );
 
   const debtRows = input.debts.map((debt) => {
     const state = getDebtStateAtMonth(debt, input.month, input.debtPayments);
@@ -594,7 +623,7 @@ export function calculateMonthlyFinancialSummary(input: {
       actual: actualIncome,
       actualPlanned: actualPlannedIncome,
       actualOther: actualIncome - actualPlannedIncome,
-      remaining: Math.max(0, plannedIncome - receivedPlannedIncome),
+      remaining: remainingIncome,
     },
     fixed: {
       planned: plannedFixed,
@@ -635,7 +664,10 @@ export function calculateMonthlyFinancialSummary(input: {
     plannedSavingsAllocation: plannedSavings,
     plannedCashOutflow,
     plannedFreeCash: plannedIncome - plannedCashOutflow,
+    budgetRows,
+    priorUnpaid: { ...prior, total: priorTotal, remainingSpendable: priorSpendable },
     remainingSpendableObligations:
+      priorSpendable +
       remainingSpendableFixed +
       remainingVariable +
       remainingSpendableEvents +
@@ -711,6 +743,7 @@ export interface SafeToSpendInput {
   upcomingEvents: number;
   remainingSavingsPlan: number;
   remainingDebtPlan: number;
+  priorUnpaid?: number;
 }
 
 /**
@@ -721,6 +754,7 @@ export interface SafeToSpendInput {
 export function calculateSafeToSpend(input: SafeToSpendInput): number {
   return (
     input.spendableBalance -
+    Math.max(0, input.priorUnpaid ?? 0) -
     Math.max(0, input.remainingFixed) -
     Math.max(0, input.remainingVariable) -
     Math.max(0, input.upcomingEvents) -

@@ -1,21 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  CalendarClock,
-  AlertTriangle,
-  ChevronRight,
-  CircleCheck,
-  Download,
-  Info,
-  ReceiptText,
-  ShieldCheck,
-  Target,
-  Wallet,
-} from 'lucide-react';
+import { AlertTriangle, ChevronRight, Download, Info, Wallet } from 'lucide-react';
 import { Link } from 'react-router';
 import type { CommitmentOccurrence, FinanceSnapshot, PlannedEvent } from '@/domain/types';
 import {
   calculateAccountBalances,
-  calculateBudgetProgress,
   calculateGoalProgress,
   calculateMonthlyFinancialSummary,
   calculateSafeToSpend,
@@ -30,17 +18,28 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Progress } from '@/components/ui/Progress';
 import { Sheet } from '@/components/ui/Sheet';
-import { PageHeader } from '@/components/PageHeader';
+import { TransactionSummary } from '@/features/transactions/TransactionSummary';
 import { useToast } from '@/components/ToastProvider';
 import { CommitmentPaymentSheet } from '@/features/commitments/CommitmentPaymentSheet';
 import { EventPaymentSheet } from '@/features/events/EventPaymentSheet';
 import { MoneyValue } from '@/components/ui/MoneyValue';
-import { StatusBadge } from '@/components/ui/StatusBadge';
 
 interface InstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
+
+const SectionLink = ({ title, to, action }: { title: string; to: string; action: string }) => (
+  <div className="flex items-center justify-between gap-2 border-b">
+    <h2 className="text-lg font-extrabold tracking-tight">{title}</h2>
+    <Link
+      className="flex min-h-11 shrink-0 items-center gap-1 text-sm font-bold text-accent hover:underline"
+      to={to}
+    >
+      {action} <ChevronRight size={16} />
+    </Link>
+  </div>
+);
 
 export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const month = currentMonthKey(useCurrentDate());
@@ -73,12 +72,7 @@ export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     snapshot.transactions,
   );
   const remainingFixed = summary.fixed.remainingSpendable;
-  const budgetProgress = snapshot.variableBudgets
-    .filter((budget) => budget.active)
-    .map((budget) => ({
-      budget,
-      progress: calculateBudgetProgress(budget, snapshot.transactions, month),
-    }));
+  const budgetProgress = summary.budgetRows;
   const remainingVariable = summary.variable.remaining;
   const events = snapshot.plannedEvents
     .filter((event) => event.date.startsWith(month) && !event.paidTransactionId)
@@ -93,15 +87,17 @@ export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     upcomingEvents,
     remainingSavingsPlan,
     remainingDebtPlan: summary.debt.remaining,
+    priorUnpaid: summary.priorUnpaid.remainingSpendable,
   });
-  const variablePlan = budgetProgress.reduce((sum, row) => sum + row.progress.plan, 0);
-  const variableActual = budgetProgress.reduce((sum, row) => sum + row.progress.actual, 0);
-  const budgetPercentage = variablePlan > 0 ? Math.round((variableActual / variablePlan) * 100) : 0;
+  const reserved = spendableBalance - safeToSpend;
+  const goals = snapshot.goals.filter((goal) => !goal.archived);
+  const accountsById = new Map(snapshot.accounts.map((account) => [account.id, account]));
+  const today = todayIso();
   const upcoming = [
-    ...occurrences
+    ...[...summary.priorUnpaid.occurrences, ...occurrences]
       .filter((occurrence) => !occurrence.paidTransactionId)
       .map((occurrence) => ({ kind: 'commitment' as const, ...occurrence })),
-    ...events.map((event) => ({
+    ...[...summary.priorUnpaid.events, ...events].map((event) => ({
       kind: 'event' as const,
       key: event.id,
       name: event.title,
@@ -184,11 +180,17 @@ export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
 
   return (
     <main className="screen">
-      <PageHeader
-        eyebrow="Pregled"
-        title={formatMonth(month)}
-        description="Vaš novac danas i obaveze koje dolaze."
-      />
+      <header className="mobile-safe-top mb-4 flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-extrabold tracking-tight first-letter:uppercase sm:text-3xl">
+          {formatMonth(month)}
+        </h1>
+        <Link
+          to="/more/accounts"
+          className="flex min-h-11 items-center gap-2 text-sm font-bold text-accent hover:underline"
+        >
+          <Wallet size={18} /> Računi
+        </Link>
+      </header>
       {actionError ? (
         <p role="alert" className="mb-4 rounded-xl bg-danger-soft p-3 text-sm text-danger">
           {actionError}
@@ -223,303 +225,202 @@ export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         </Card>
       ) : null}
 
-      {!hasPlan ? (
-        <Card className="mb-5 border-dashed bg-surface/70">
-          <p className="font-bold">Osnova je spremna. Plan može da raste postepeno.</p>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-muted">
-            Dodajte prihod i nekoliko troškova kada ih znate. Prognoza će tada pokazati gde plan
-            postaje tesan.
-          </p>
-          <Link
-            to="/more"
-            className="mt-4 inline-flex min-h-11 items-center rounded-xl bg-surface-2 px-4 text-sm font-semibold"
+      <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[1.15fr_1fr] lg:gap-12">
+        <div className="section-stack">
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => setSafeInfoOpen(true)}
+            className={`grid w-full gap-4 rounded-card p-5 text-left text-white hover:brightness-105 sm:p-6 ${safeToSpend < 0 ? 'bg-(--shortfall)' : 'bg-(--balance)'}`}
           >
-            Postavi plan
-          </Link>
-        </Card>
-      ) : null}
+            <span className="flex items-center justify-between gap-2 text-sm font-semibold">
+              {safeToSpend < 0 ? 'Nedostaje do kraja meseca' : 'Bezbedno za trošenje'}
+              <Info size={18} aria-label="Kako se računa" />
+            </span>
+            <span className="money flex flex-wrap items-baseline gap-x-2 text-4xl leading-tight font-extrabold tracking-tight sm:text-5xl">
+              <span className="wrap-anywhere">
+                {Math.abs(safeToSpend).toLocaleString('sr-Latn-RS')}
+              </span>
+              <span className="text-lg font-semibold text-white/80">RSD</span>
+            </span>
+            <span className="grid gap-2 border-t border-white/25 pt-4 text-sm">
+              <span className="flex flex-wrap justify-between gap-x-2">
+                <span className="text-white/85">Raspoloživo</span>
+                <span className="money font-bold">{formatRsd(spendableBalance)}</span>
+              </span>
+              <span className="flex flex-wrap justify-between gap-x-2">
+                <span className="text-white/85">Preostala izdvajanja</span>
+                <span className="money font-bold">
+                  {reserved > 0 && '−'}
+                  {formatRsd(reserved)}
+                </span>
+              </span>
+            </span>
+          </button>
 
-      <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[1.15fr_0.85fr]">
-        <section className="section-stack">
-          <Card
-            className={`relative overflow-hidden rounded-2xl border-0 p-5 text-white sm:p-6 ${safeToSpend < 0 ? 'bg-[#833d3d]' : 'bg-[#17251f]'}`}
-          >
-            <button
-              className="relative flex min-h-11 items-center gap-2 text-sm font-semibold text-white/72"
-              onClick={() => setSafeInfoOpen(true)}
-            >
-              <ShieldCheck size={18} />
-              Bezbedno za trošenje
-              <Info size={15} />
-            </button>
-            <p className="money relative mt-2 text-4xl font-extrabold tracking-[-0.03em] sm:text-5xl">
-              {formatRsd(safeToSpend)}
-            </p>
-            <p className="relative mt-2 text-sm text-white/80">
-              do kraja meseca, posle svih preostalih planova
-            </p>
-            <div className="relative mt-6 grid grid-cols-2 gap-3 border-t border-white/12 pt-4 sm:grid-cols-4">
-              {[
-                ['Raspoloživo', spendableBalance],
-                ['Obaveze', remainingFixed],
-                ['Budžeti', remainingVariable],
-                ['Događaji sa tekućih', upcomingEvents],
-              ].map(([label, value]) => (
-                <div key={String(label)}>
-                  <p className="text-xs font-medium text-white/75">{label}</p>
-                  <p className="money mt-1 text-sm font-bold">{formatRsd(Number(value))}</p>
-                </div>
-              ))}
-            </div>
-          </Card>
+          {!hasPlan && (
+            <section>
+              <h2 className="text-lg font-bold">Mesečni plan</h2>
+              <p className="mt-1 text-sm leading-6 text-muted">
+                Unesite obaveze i budžete da biste videli koliko vam ostaje do kraja meseca.
+              </p>
+              <Link
+                to="/more"
+                className="inline-flex min-h-11 items-center text-sm font-bold text-accent"
+              >
+                Postavi plan <ChevronRight size={16} />
+              </Link>
+            </section>
+          )}
 
-          {hasFinancialActivity ? (
-            <div className="grid grid-cols-2 gap-x-5 gap-y-4 border-b py-4">
-              {[
-                [
-                  'Stvarni prihod',
-                  summary.income.actual,
-                  'od plana ' + formatRsd(summary.income.planned),
-                ],
-                ['Potrošeno', summary.actualExpenses, 'ovog meseca'],
-                ['Štednja', summary.savings.actual, 'transferi, ne trošak'],
-                ['Slobodan plan', summary.plannedFreeCash, 'pre stvarnih unosa'],
-              ].map(([label, value, hint]) => (
-                <div key={String(label)}>
-                  <p className="text-xs font-semibold text-muted">{label}</p>
-                  <p className="money mt-2 text-lg font-extrabold">{formatRsd(Number(value))}</p>
-                  <p className="mt-1 text-xs text-muted">{hint}</p>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          {budgetProgress.length ? (
-            <section className="finance-section">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <p className="text-sm font-semibold text-muted">Promenljivi budžet</p>
-                  <h2 className="mt-1 text-lg font-bold">Ovaj mesec</h2>
-                </div>
-                <Link
-                  className="flex min-h-11 items-center gap-1 text-sm font-bold text-accent"
-                  to="/month"
-                >
-                  Prikaži sve <ChevronRight size={17} />
-                </Link>
-              </div>
-              <div className="mt-4 flex items-end justify-between gap-4">
-                <p className="money text-xl font-extrabold">{formatRsd(variableActual)}</p>
-                <p
-                  className={
-                    budgetPercentage > 100
-                      ? 'text-sm font-bold text-danger'
-                      : 'text-sm font-bold text-muted'
-                  }
-                >
-                  {budgetPercentage}%
-                </p>
-              </div>
-              <Progress
-                className="mt-2.5 h-2.5"
-                value={budgetPercentage}
-                tone={
-                  budgetPercentage > 100 ? 'danger' : budgetPercentage > 85 ? 'warning' : 'accent'
-                }
-              />
-              <p className="mt-2 text-xs text-muted">Planirano {formatRsd(variablePlan)}</p>
-              <div className="mt-5 grid gap-3">
-                {budgetProgress.slice(0, 3).map(({ budget, progress }) => (
-                  <div key={budget.id} className="flex items-center gap-3">
-                    <span className="grid w-5 shrink-0 place-items-center">
-                      {snapshot.categories.find((category) => category.id === budget.categoryId)
-                        ?.icon ?? '•'}
-                    </span>
+          {hasPlan && (
+            <section>
+              <SectionLink title="Za plaćanje" to="/month" action="Ceo mesec" />
+              <div className="divide-y">
+                {upcoming.map((item) => (
+                  <div
+                    key={`${item.kind}-${item.key}`}
+                    className="flex items-center gap-2 py-3 sm:gap-4"
+                  >
                     <div className="min-w-0 flex-1">
-                      <div className="flex justify-between gap-2 text-sm">
-                        <span className="truncate font-semibold">{budget.name}</span>
-                        <span className="money text-muted">
-                          {formatRsd(progress.actual)} / {formatRsd(progress.plan)}
-                        </span>
-                      </div>
-                      <Progress
-                        className="mt-1.5 h-1.5"
-                        value={progress.percentage}
-                        tone={progress.percentage > 100 ? 'danger' : 'accent'}
-                      />
+                      <p className="line-clamp-2 wrap-anywhere text-sm font-bold">{item.name}</p>
+                      <p
+                        className={`mt-1 text-xs font-medium ${item.date < today ? 'text-warning' : 'text-muted'}`}
+                      >
+                        {item.date < today ? 'Kasni · ' : item.date === today ? 'Danas · ' : ''}
+                        {formatDate(item.date)}
+                      </p>
                     </div>
+                    <MoneyValue value={item.amount} className="text-sm" />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="px-2 text-sm font-bold text-accent"
+                      onClick={() => markPaid(item)}
+                      aria-label={`Označi kao plaćeno: ${item.name}`}
+                    >
+                      Zabeleži
+                    </Button>
+                  </div>
+                ))}
+                {summary.debt.remaining > 0 && (
+                  <Link
+                    to="/more/debts"
+                    className="flex min-h-11 items-center gap-2 py-4 text-sm font-bold hover:bg-surface-2"
+                  >
+                    <span className="min-w-0 flex-1">Otplata dugova</span>
+                    <MoneyValue value={summary.debt.remaining} className="text-sm" />
+                    <ChevronRight size={16} className="shrink-0 text-accent" />
+                  </Link>
+                )}
+              </div>
+              {!upcoming.length && !summary.debt.remaining && (
+                <p className="pt-3 text-sm text-muted">Nema neplaćenih stavki ovog meseca.</p>
+              )}
+            </section>
+          )}
+
+          <section>
+            <SectionLink title="Poslednje transakcije" to="/more/transactions" action="Sve" />
+            <div className="divide-y">
+              {recentTransactions.map((transaction) => (
+                <div key={transaction.id} className="py-3">
+                  <TransactionSummary transaction={transaction} accounts={accountsById} />
+                </div>
+              ))}
+            </div>
+            {!recentTransactions.length && (
+              <p className="pt-3 text-sm text-muted">Za prvi unos izaberite dugme +.</p>
+            )}
+          </section>
+        </div>
+        <div className="section-stack">
+          {hasFinancialActivity && (
+            <section>
+              <SectionLink title="Ovog meseca" to="/month" action="Plan i ostvarenje" />
+              <dl className="divide-y text-sm">
+                {(
+                  [
+                    ['Primljeno', summary.income.actual],
+                    ['Potrošeno', summary.actualExpenses],
+                    ['Uplaćeno u štednju', summary.savings.actual],
+                  ] as const
+                ).map(([label, amount]) => (
+                  <div key={label} className="flex flex-wrap justify-between gap-x-3 py-3">
+                    <dt>{label}</dt>
+                    <dd className="money font-bold">{formatRsd(amount)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          )}
+          <section>
+            <SectionLink
+              title="Ciljevi"
+              to="/goals"
+              action={goals.length ? 'Svi ciljevi' : 'Dodaj cilj'}
+            />
+            {goals.length ? (
+              <div className="grid divide-y">
+                {goals.slice(0, 3).map((goal) => {
+                  const progress = calculateGoalProgress(
+                    goal,
+                    balances[goal.linkedAccountId] ?? 0,
+                    new Date(),
+                  );
+                  return (
+                    <Link key={goal.id} to="/goals" className="min-w-0 py-3 hover:bg-surface-2">
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        <span className="wrap-anywhere font-bold">{goal.name}</span>
+                        <span className="money font-bold text-accent">{progress.percentage}%</span>
+                      </div>
+                      <p className="money mt-1 text-xs text-muted">
+                        {formatRsd(progress.current)} od {formatRsd(goal.targetAmount)}
+                      </p>
+                      <Progress
+                        label={goal.name}
+                        className="mt-2.5 h-1.5"
+                        value={progress.percentage}
+                      />
+                    </Link>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="pt-3 text-sm text-muted">Još nemate cilj štednje.</p>
+            )}
+          </section>
+          {budgetProgress.length > 0 && (
+            <section>
+              <SectionLink title="Budžeti" to="/month" action="Svi budžeti" />
+              <p className="money my-3 text-sm text-muted">
+                Potrošeno{' '}
+                <strong className="text-foreground">{formatRsd(summary.variable.actual)}</strong> od{' '}
+                {formatRsd(summary.variable.planned)}
+              </p>
+              <div className="grid gap-4">
+                {budgetProgress.slice(0, 3).map(({ budget, progress }) => (
+                  <div key={budget.id}>
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
+                      <span className="wrap-anywhere font-semibold">{budget.name}</span>
+                      <span
+                        className={`money text-xs ${progress.overBudget > 0 ? 'text-danger' : 'text-muted'}`}
+                      >
+                        {formatRsd(progress.actual)} / {formatRsd(progress.plan)}
+                      </span>
+                    </div>
+                    <Progress
+                      label={budget.name}
+                      className="mt-2 h-1.5"
+                      value={progress.percentage}
+                      tone={progress.overBudget > 0 ? 'danger' : 'accent'}
+                    />
                   </div>
                 ))}
               </div>
             </section>
-          ) : null}
-        </section>
-
-        <section className="section-stack">
-          <div>
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-lg font-bold">
-                <CalendarClock size={20} className="text-accent" /> Predstojeće
-              </h2>
-              <Link to="/month" className="text-sm font-bold text-accent">
-                Mesec
-              </Link>
-            </div>
-            <div className="divide-y border-y">
-              {upcoming.length ? (
-                upcoming.map((item) => {
-                  const overdue = item.date < todayIso();
-                  return (
-                    <div
-                      key={`${item.kind}-${item.key}`}
-                      className="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-start gap-3 p-4"
-                    >
-                      <div className="grid h-10 w-5 shrink-0 place-items-center text-muted">
-                        {item.kind === 'commitment' ? (
-                          <ReceiptText size={19} />
-                        ) : (
-                          <CalendarClock size={19} />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="line-clamp-2 break-words text-sm font-bold">{item.name}</p>
-                        <p className="mt-1 text-xs text-muted">{formatDate(item.date)}</p>
-                        <StatusBadge tone={overdue ? 'warning' : 'neutral'} className="mt-2">
-                          {overdue ? 'Kasni' : 'Predstoji'}
-                        </StatusBadge>
-                      </div>
-                      <div className="grid justify-items-end gap-2">
-                        <MoneyValue value={item.amount} className="text-sm" />
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          onClick={() => void markPaid(item)}
-                          aria-label={`Označi kao plaćeno: ${item.name}`}
-                        >
-                          <CircleCheck size={18} />
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })
-              ) : (
-                <div className="p-6 text-center">
-                  <CircleCheck className="mx-auto text-accent" />
-                  <p className="mt-2 text-sm font-bold">Nema neplaćenih stavki ovog meseca</p>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-lg font-bold">
-                <Target size={20} className="text-accent" /> Ciljevi
-              </h2>
-              <Link to="/goals" className="text-sm font-bold text-accent">
-                Svi ciljevi
-              </Link>
-            </div>
-            {snapshot.goals.some((goal) => !goal.archived) ? (
-              <div className="grid divide-y border-y">
-                {snapshot.goals
-                  .filter((goal) => !goal.archived)
-                  .map((goal) => {
-                    const progress = calculateGoalProgress(
-                      goal,
-                      balances[goal.linkedAccountId] ?? 0,
-                      new Date(),
-                    );
-                    return (
-                      <Link
-                        key={goal.id}
-                        to="/goals"
-                        className="min-w-0 py-4 transition hover:bg-surface-2"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold">{goal.name}</span>
-                          <span className="text-sm font-extrabold text-accent">
-                            {progress.percentage}%
-                          </span>
-                        </div>
-
-                        <p className="money mt-1 text-sm text-muted">
-                          {formatRsd(progress.current)} / {formatRsd(goal.targetAmount)}
-                        </p>
-                        <Progress className="mt-3" value={progress.percentage} />
-                      </Link>
-                    );
-                  })}
-              </div>
-            ) : (
-              <div className="rounded-xl border border-dashed p-5">
-                <p className="text-sm font-bold">Još nemaš cilj štednje.</p>
-                <p className="mt-1 text-xs leading-5 text-muted">
-                  Odvoji novac za nešto što znaš da dolazi.
-                </p>
-                <Link
-                  className="mt-3 inline-flex min-h-11 items-center text-sm font-bold text-accent"
-                  to="/goals"
-                >
-                  Dodaj cilj
-                </Link>
-              </div>
-            )}
-          </div>
-
-          <div>
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-lg font-bold">
-                <Wallet size={20} className="text-accent" /> Poslednje transakcije
-              </h2>
-              <Link to="/more/transactions" className="text-sm font-bold text-accent">
-                Sve
-              </Link>
-            </div>
-            <div className="divide-y border-y">
-              {recentTransactions.length ? (
-                recentTransactions.map((transaction) => (
-                  <div key={transaction.id} className="flex items-center gap-3 p-4">
-                    <span
-                      className={`grid w-5 shrink-0 place-items-center ${transaction.type === 'expense' ? 'bg-danger-soft text-danger' : transaction.type === 'income' ? 'bg-accent-soft text-accent' : 'bg-surface-2 text-muted'}`}
-                    >
-                      {transaction.type === 'transfer'
-                        ? '↔'
-                        : transaction.type === 'income'
-                          ? '↙'
-                          : transaction.type === 'adjustment'
-                            ? '≈'
-                            : '↗'}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold">{transaction.description}</p>
-                      <p className="text-xs text-muted">
-                        {formatDate(transaction.date)}
-                        {transaction.type === 'transfer'
-                          ? ` · ${snapshot.accounts.find((a) => a.id === transaction.accountId)?.name ?? ''} → ${snapshot.accounts.find((a) => a.id === transaction.toAccountId)?.name ?? ''}`
-                          : ''}
-                      </p>
-                    </div>
-                    <p
-                      className={`money text-sm font-bold ${transaction.type === 'expense' ? 'text-danger' : transaction.type === 'income' ? 'text-accent' : ''}`}
-                    >
-                      {transaction.type === 'expense'
-                        ? '−'
-                        : transaction.type === 'income'
-                          ? '+'
-                          : ''}
-                      {formatRsd(Math.abs(transaction.amount))}
-                    </p>
-                  </div>
-                ))
-              ) : (
-                <div className="p-6 text-center text-sm text-muted">
-                  Još nema transakcija. Dodajte prvu preko + dugmeta.
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
+          )}
+        </div>
       </div>
 
       {installPrompt && !standalone && !snapshot.settingsRecord.installHintDismissed ? (
@@ -538,36 +439,41 @@ export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       <Sheet
         open={safeInfoOpen}
         onOpenChange={setSafeInfoOpen}
-        title="Kako računamo bezbedno za trošenje"
-        description="Zaštićena štednja se nikada ne predstavlja kao slobodan novac."
+        title="Koliko ostaje do kraja meseca?"
+        description="Raspoloživo stanje ne uključuje novac na zaštićenim računima."
       >
         <div className="grid gap-3">
           {[
-            ['Raspoloživo na tekućim računima i u kešu', spendableBalance, false],
-            ['Preostale fiksne obaveze', remainingFixed, true],
-            ['Preostali promenljivi budžeti', remainingVariable, true],
-            ['Neplaćeni događaji sa raspoloživih računa', upcomingEvents, true],
-            ['Preostali plan štednje', remainingSavingsPlan, true],
-            ['Preostali plan otplate dugova', summary.debt.remaining, true],
+            ['Raspoloživo', spendableBalance, false],
+            ...(summary.priorUnpaid.total
+              ? [['Iz ranijih meseci', summary.priorUnpaid.remainingSpendable, true]]
+              : []),
+            ['Fiksne obaveze', remainingFixed, true],
+            ['Budžeti', remainingVariable, true],
+            ['Događaji koje štednja ne pokriva', upcomingEvents, true],
+            ['Još za štednju', remainingSavingsPlan, true],
+            ['Za otplatu dugova', summary.debt.remaining, true],
           ].map(([label, value, negative]) => (
             <div
               key={String(label)}
               className="flex items-center justify-between gap-4 border-b py-3"
             >
               <span className="text-sm text-muted">{label}</span>
-              <span className="money text-sm font-bold">
-                {negative ? '− ' : ''}
+              <span className="money shrink-0 text-sm font-bold">
+                {negative && Number(value) > 0 ? '−' : ''}
                 {formatRsd(Number(value))}
               </span>
             </div>
           ))}
-          <div className="mt-1 flex items-center justify-between border-t pt-4">
-            <span className="font-bold">Bezbedno za trošenje</span>
-            <span className="money text-lg font-extrabold">{formatRsd(safeToSpend)}</span>
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 pt-2">
+            <span className="font-bold">
+              {safeToSpend < 0 ? 'Nedostaje' : 'Bezbedno za trošenje'}
+            </span>
+            <span className="money text-lg font-extrabold">{formatRsd(Math.abs(safeToSpend))}</span>
           </div>
           <p className="text-xs leading-5 text-muted">
-            Već plaćene stavke se ne oduzimaju ponovo: njihova stvarna transakcija je već smanjila
-            stanje računa.
+            Oduzimamo samo ono što još treba platiti ili izdvojiti. Za obaveze i događaje iz štednje
+            oduzimamo samo iznos koji štednja ne pokriva.
           </p>
         </div>
       </Sheet>
