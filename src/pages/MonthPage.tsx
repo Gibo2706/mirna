@@ -9,16 +9,15 @@ import type {
   PlannedEvent,
   PlannedIncomeOccurrence,
 } from '@/domain/types';
-import { calculateBudgetProgress, calculateMonthlyFinancialSummary } from '@/domain/calculations';
+import { calculateMonthlyFinancialSummary } from '@/domain/calculations';
 import { getAllCommitmentOccurrences, getAllPlannedIncomeOccurrences } from '@/domain/recurrence';
-import { classifySavingsTransfer } from '@/domain/savingsTransfers';
 import { currentMonthKey, formatDate, formatMonth, todayIso } from '@/lib/dates';
 import { formatCompactRsd, formatRsd, parseIntegerInput } from '@/lib/format';
 import { useCurrentDate } from '@/lib/useCurrentDate';
 import { markPlannedIncomeReceived } from '@/db/commands';
 import { Button } from '@/components/ui/Button';
 import { Progress } from '@/components/ui/Progress';
-import { PageHeader } from '@/components/PageHeader';
+import { TransactionSummary } from '@/features/transactions/TransactionSummary';
 import { useToast } from '@/components/ToastProvider';
 import { Field, Input, Select, Textarea } from '@/components/ui/Field';
 import { Sheet } from '@/components/ui/Sheet';
@@ -61,22 +60,8 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     events: snapshot.plannedEvents,
     transactions: snapshot.transactions,
   });
-  const actuals = {
-    income: summary.income.actual,
-    expenses: summary.actualExpenses,
-    savingsContributions: summary.savings.actual,
-  };
-  const plan = {
-    income: summary.income.planned,
-    fixed: summary.fixed.planned,
-    fixedPaid: summary.fixed.actual,
-    variable: summary.variable.planned,
-    events: summary.events.planned,
-    savings: summary.savings.planned,
-    debtPayments: summary.debt.planned,
-    totalOutflow: summary.plannedCashOutflow,
-    freeCash: summary.plannedFreeCash,
-  };
+  const receipts = new Map(snapshot.transactions.map((item) => [item.id, item]));
+  const accountsById = new Map(snapshot.accounts.map((account) => [account.id, account]));
   const incomeOccurrences = getAllPlannedIncomeOccurrences(
     snapshot.plannedIncomes,
     month,
@@ -87,20 +72,10 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     month,
     snapshot.transactions,
   );
-  const budgets = snapshot.variableBudgets
-    .filter((budget) => budget.active)
-    .map((budget) => ({
-      budget,
-      progress: calculateBudgetProgress(budget, snapshot.transactions, month),
-    }));
+  const budgets = summary.budgetRows;
   const events = snapshot.plannedEvents
     .filter((event) => event.date.startsWith(month))
     .sort((left, right) => left.date.localeCompare(right.date));
-  const savingsTransfers = snapshot.transactions.filter(
-    (transaction) =>
-      transaction.date.startsWith(month) &&
-      classifySavingsTransfer(transaction, snapshot.accounts, snapshot.goals),
-  );
   const recent = snapshot.transactions
     .filter((transaction) => transaction.date.startsWith(month))
     .sort((left, right) => right.date.localeCompare(left.date));
@@ -108,23 +83,34 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const unplannedTransactions = recent.filter((transaction) =>
     unplannedTransactionIds.has(transaction.id),
   );
-  const chartData = [
-    { name: 'Prihod', Plan: plan.income, Stvarno: actuals.income },
-    { name: 'Fiksno', Plan: plan.fixed, Stvarno: plan.fixedPaid },
-    {
-      name: 'Promenljivo',
-      Plan: plan.variable,
-      Stvarno: budgets.reduce((sum, item) => sum + item.progress.actual, 0),
-    },
-    {
-      name: 'Događaji',
-      Plan: plan.events,
-      Stvarno: summary.events.actual,
-    },
-    { name: 'Štednja', Plan: summary.savings.planned, Stvarno: summary.savings.actual },
-    { name: 'Dug', Plan: summary.debt.planned, Stvarno: summary.debt.actual },
-    { name: 'Van plana', Plan: 0, Stvarno: summary.unplanned.actual },
+  const monthRows = [
+    { name: 'Prihod', ...summary.income },
+    { name: 'Obaveze', ...summary.fixed },
+    { name: 'Budžeti', ...summary.variable },
+    { name: 'Događaji', ...summary.events },
+    { name: 'Štednja', ...summary.savings },
+    { name: 'Dugovi', ...summary.debt },
+    { name: 'Van plana', planned: 0, actual: summary.unplanned.actual, remaining: 0 },
   ];
+  const overdue =
+    month === liveCurrentMonth
+      ? [
+          ...summary.priorUnpaid.occurrences.map((item) => ({
+            key: 'bill-' + item.key,
+            date: item.date,
+            name: item.name,
+            amount: item.amount,
+            pay: () => setPayingCommitment(item),
+          })),
+          ...summary.priorUnpaid.events.map((item) => ({
+            key: 'event-' + item.id,
+            date: item.date,
+            name: item.title,
+            amount: item.plannedAmount,
+            pay: () => setPayingEvent(item),
+          })),
+        ].sort((a, b) => a.date.localeCompare(b.date))
+      : [];
   const hasPlan =
     incomeOccurrences.length > 0 ||
     occurrences.length > 0 ||
@@ -183,23 +169,73 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
 
   return (
     <main className="screen">
-      <PageHeader
-        eyebrow="Plan i stvarno"
-        title="Mesečni pregled"
-        description="Svaki plan ostaje odvojen od onoga što se zaista dogodilo."
-      />
+      <header className="mobile-safe-top mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Mesečni pregled</h1>
+        <div className="flex items-center justify-between rounded-xl border bg-surface sm:w-64">
+          <Button
+            size="icon"
+            variant="ghost"
+            onClick={() => moveMonth(-1)}
+            aria-label="Prethodni mesec"
+          >
+            <ChevronLeft size={19} />
+          </Button>
+          <label className="relative flex min-h-11 flex-1 items-center justify-center rounded-lg text-sm font-bold capitalize focus-within:outline-2 focus-within:outline-accent">
+            {formatMonth(month)}
+            <input
+              className="absolute inset-0 h-full w-full min-w-0 cursor-pointer opacity-0"
+              type="month"
+              value={month}
+              onChange={(event) => {
+                if (event.target.value) setMonth(event.target.value);
+              }}
+              aria-label="Izaberi mesec"
+            />
+          </label>
+          <Button
+            size="icon"
+            variant="ghost"
+            onClick={() => moveMonth(1)}
+            aria-label="Sledeći mesec"
+          >
+            <ChevronRight size={19} />
+          </Button>
+        </div>
+      </header>
       {actionError ? (
         <p role="alert" className="mb-4 rounded-xl bg-danger-soft p-3 text-sm text-danger">
           {actionError}
         </p>
       ) : null}
-      {!hasPlan && recent.length === 0 ? (
-        <div className="mb-5 rounded-2xl border border-dashed bg-surface/70 p-4">
-          <p className="font-bold">Ovaj mesec je još prazan.</p>
-          <p className="mt-1 text-sm leading-6 text-muted">
-            Dodajte prihod, budžet ili obavezu kada budete spremni. Stvarne transakcije će ostati
-            odvojene od plana.
+      {overdue.length > 0 && (
+        <details className="mb-5 border-y">
+          <summary className="flex min-h-12 cursor-pointer items-center justify-between gap-3 py-2 text-sm font-bold text-warning">
+            <span>Neplaćeno iz ranijih meseci ({overdue.length})</span>
+            <span className="money">{formatRsd(summary.priorUnpaid.total)}</span>
+          </summary>
+          <p className="pb-2 text-sm text-muted">
+            Uračunato u iznos za trošenje. Svaka stavka ostaje u planu meseca u kojem je dospela.
           </p>
+          <div className="divide-y">
+            {overdue.map((item) => (
+              <div key={item.key} className="flex items-center justify-between gap-3 py-2">
+                <div className="min-w-0 text-sm">
+                  <p className="wrap-anywhere font-bold">{item.name}</p>
+                  <p className="text-muted">
+                    {formatDate(item.date)} · {formatRsd(item.amount)}
+                  </p>
+                </div>
+                <Button size="sm" variant="secondary" onClick={item.pay}>
+                  Zabeleži
+                </Button>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+      {!hasPlan && recent.length === 0 && !overdue.length ? (
+        <div className="my-6">
+          <p className="font-bold">Za ovaj mesec još nema plana ni transakcija.</p>
           <Link
             to="/more"
             className="mt-3 inline-flex min-h-11 items-center text-sm font-bold text-accent"
@@ -208,74 +244,53 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
           </Link>
         </div>
       ) : null}
-      <div className="mb-5 flex items-center justify-between rounded-2xl border bg-surface p-1">
-        <Button
-          size="icon"
-          variant="ghost"
-          onClick={() => moveMonth(-1)}
-          aria-label="Prethodni mesec"
-        >
-          <ChevronLeft />
-        </Button>
-        <label className="relative text-center font-extrabold capitalize">
-          {formatMonth(month)}
-          <input
-            className="absolute inset-0 cursor-pointer opacity-0"
-            type="month"
-            value={month}
-            onChange={(event) => setMonth(event.target.value)}
-            aria-label="Izaberi mesec"
-          />
-        </label>
-        <Button size="icon" variant="ghost" onClick={() => moveMonth(1)} aria-label="Sledeći mesec">
-          <ChevronRight />
-        </Button>
-      </div>
-
       {hasPlan || recent.length ? (
-        <section aria-label="Plan i stvarno stanje" className="border-y py-4">
-          <div className="grid grid-cols-[minmax(0,1fr)_repeat(3,minmax(0,1fr))] gap-2 border-b pb-3 text-right text-xs font-semibold text-muted">
-            <span className="text-left">Ovaj mesec</span>
-            <span>Plan</span>
-            <span>Stvarno</span>
-            <span>Preostalo</span>
-          </div>
-          {[
-            ['Prihod', summary.income.planned, summary.income.actual, summary.income.remaining],
-            ['Fiksno', summary.fixed.planned, summary.fixed.actual, summary.fixed.remaining],
-            [
-              'Promenljivo',
-              summary.variable.planned,
-              summary.variable.actual,
-              summary.variable.remaining,
-            ],
-            ['Događaji', summary.events.planned, summary.events.actual, summary.events.remaining],
-            ['Štednja', summary.savings.planned, summary.savings.actual, summary.savings.remaining],
-            ['Dugovi', summary.debt.planned, summary.debt.actual, summary.debt.remaining],
-            ['Van plana', 0, summary.unplanned.actual, 0],
-          ].map(([label, planned, actual, remaining]) => (
-            <div
-              key={String(label)}
-              className="grid grid-cols-[minmax(0,1fr)_repeat(3,minmax(0,1fr))] items-center gap-2 border-b py-3 text-right text-xs last:border-0 sm:text-sm"
+        <section aria-label="Plan i stvarno stanje">
+          <div className="overflow-x-auto">
+            <table
+              className="w-full text-right text-xs sm:text-sm"
+              aria-label="Mesečni iznosi u RSD"
             >
-              <span className="text-left font-semibold">{label}</span>
-              {[planned, actual, remaining].map((value, index) => (
-                <span key={index} className="money break-words">
-                  {Number(value).toLocaleString('sr-RS')}
-                </span>
-              ))}
-            </div>
-          ))}
-          <p className="mt-2 text-xs text-muted">
-            Svi iznosi su u RSD. Štednja je prenos između vaših računa.
+              <thead className="border-b text-muted">
+                <tr>
+                  <th scope="col" className="py-3 text-left font-semibold">
+                    Stavka
+                  </th>
+                  {['Plan', 'Stvarno', 'Preostalo'].map((label) => (
+                    <th key={label} scope="col" className="w-[24%] pl-1 font-semibold">
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y border-b">
+                {monthRows.map(({ name, planned, actual, remaining }) => (
+                  <tr key={name}>
+                    <th scope="row" className="py-3 text-left font-semibold whitespace-nowrap">
+                      {name}
+                    </th>
+                    <td className="money pl-1 text-muted">
+                      {planned.toLocaleString('sr-Latn-RS')}
+                    </td>
+                    <td className="money bg-accent-soft/60 pl-1 font-extrabold">
+                      {actual.toLocaleString('sr-Latn-RS')}
+                    </td>
+                    <td className="money pl-1">{remaining.toLocaleString('sr-Latn-RS')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 text-xs leading-5 text-muted">
+            Svi iznosi su u RSD. Prenos u štednju se ne računa kao trošak.
           </p>
         </section>
       ) : null}
 
-      <div className="mt-5 grid gap-5 lg:grid-cols-[0.85fr_1.15fr]">
+      <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_1fr] lg:gap-12">
         <section className="section-stack">
-          <section className="finance-section">
-            <div className="p-4">
+          <section className="min-w-0">
+            <div className="pb-3">
               <p className="text-sm font-semibold text-muted">Planirani prihod</p>
               <h2 className="mt-1 font-bold">
                 {formatRsd(summary.income.actualPlanned)} primljeno ·{' '}
@@ -284,7 +299,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             </div>
             <div className="divide-y border-t">
               {incomeOccurrences.map((occurrence) => (
-                <div key={occurrence.key} className="flex items-center gap-3 p-4">
+                <div key={occurrence.key} className="flex items-center gap-3 py-3">
                   <span
                     className={`grid w-5 shrink-0 place-items-center ${
                       occurrence.receivedTransactionId
@@ -307,12 +322,14 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   </div>
                   {occurrence.receivedTransactionId ? (
                     <span className="text-right text-xs font-bold text-accent">
-                      Primljeno
+                      Primljeno{' '}
+                      {formatRsd(
+                        receipts.get(occurrence.receivedTransactionId)?.amount ?? occurrence.amount,
+                      )}
                       <span className="mt-0.5 block font-medium text-muted">
                         {formatDate(
-                          snapshot.transactions.find(
-                            (transaction) => transaction.id === occurrence.receivedTransactionId,
-                          )?.date ?? occurrence.expectedDate,
+                          receipts.get(occurrence.receivedTransactionId)?.date ??
+                            occurrence.expectedDate,
                         )}
                       </span>
                     </span>
@@ -336,14 +353,14 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
           </section>
 
           {hasPlan || recent.length ? (
-            <details className="finance-section">
+            <details className="min-w-0">
               <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold">
                 <BarChart3 className="text-accent" size={20} />
-                Plan naspram stvarnog · grafik
+                Uporedi plan i ostvarenje na grafikonu
               </summary>
               <div className="h-64 w-full" aria-label="Grafik plana i stvarnog">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartData} margin={{ left: -18, right: 4 }}>
+                  <BarChart data={monthRows} margin={{ left: -18, right: 4 }}>
                     <CartesianGrid vertical={false} stroke="var(--border)" />
                     <XAxis
                       dataKey="name"
@@ -366,23 +383,28 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                         color: 'var(--foreground)',
                       }}
                     />
-                    <Bar dataKey="Plan" fill="var(--border)" radius={[5, 5, 0, 0]} />
-                    <Bar dataKey="Stvarno" fill="var(--accent)" radius={[5, 5, 0, 0]} />
+                    <Bar dataKey="planned" name="Plan" fill="var(--border)" radius={[5, 5, 0, 0]} />
+                    <Bar
+                      dataKey="actual"
+                      name="Stvarno"
+                      fill="var(--accent)"
+                      radius={[5, 5, 0, 0]}
+                    />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </details>
           ) : null}
 
-          <section className="finance-section">
-            <div className="flex items-start justify-between gap-3 p-4">
+          <section className="min-w-0">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3">
               <div>
-                <p className="text-sm font-semibold text-muted">Neplanirani / ostali troškovi</p>
+                <p className="text-sm font-semibold text-muted">Troškovi van plana</p>
                 <h2 className="money mt-1 text-lg font-extrabold">
                   {formatRsd(summary.unplanned.actual)}
                 </h2>
                 <p className="mt-1 text-xs text-muted">
-                  Troškovi koji nisu fiksna obaveza, aktivni promenljivi budžet, događaj ili dug.
+                  Ovde su troškovi koje niste povezali s planom.
                 </p>
               </div>
               {summary.expenseReconciliation.status !== 'OK' ? (
@@ -393,7 +415,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             </div>
             <div className="max-h-72 divide-y overflow-y-auto border-t">
               {unplannedTransactions.map((transaction) => (
-                <div key={transaction.id} className="flex items-center gap-3 p-4 text-sm">
+                <div key={transaction.id} className="flex items-center gap-3 py-3 text-sm">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{transaction.description}</p>
                     <p className="text-xs text-muted">
@@ -412,8 +434,8 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             </div>
           </section>
 
-          <section className="finance-section">
-            <div className="flex items-center justify-between p-4">
+          <section className="min-w-0">
+            <div className="flex items-center justify-between gap-2 pb-3">
               <div>
                 <p className="text-sm font-semibold text-muted">Fiksne obaveze</p>
                 <h2 className="mt-1 font-bold">
@@ -427,7 +449,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             </div>
             <div className="divide-y border-t">
               {occurrences.map((occurrence) => (
-                <div key={occurrence.key} className="flex items-center gap-3 p-4">
+                <div key={occurrence.key} className="flex items-center gap-3 py-3">
                   <span
                     className={`grid w-5 shrink-0 place-items-center ${occurrence.paidTransactionId ? 'bg-accent-soft text-accent' : 'bg-surface-2 text-muted'}`}
                   >
@@ -464,10 +486,9 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         </section>
 
         <section className="section-stack">
-          <section className="finance-section">
+          <section className="min-w-0">
             <div className="mb-4">
-              <p className="text-sm font-semibold text-muted">Promenljivi budžeti</p>
-              <h2 className="mt-1 text-lg font-bold">Plan, stvarno i preostalo</h2>
+              <h2 className="text-lg font-bold">Budžeti po kategorijama</h2>
             </div>
             <div className="grid gap-5">
               {budgets.map(({ budget, progress }) => (
@@ -501,7 +522,8 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                     </div>
                   </div>
                   <Progress
-                    className="mt-2.5"
+                    label={budget.name}
+                    className="mt-2.5 h-1.5"
                     value={progress.percentage}
                     tone={
                       progress.percentage > 100
@@ -519,8 +541,8 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             </div>
           </section>
 
-          <section className="finance-section">
-            <div className="p-4">
+          <section className="min-w-0">
+            <div className="pb-3">
               <h2 className="mt-1 font-bold">Planirani događaji</h2>
             </div>
             <div className="divide-y border-t">
@@ -529,7 +551,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 return (
                   <div
                     key={event.id}
-                    className="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-start gap-3 p-4"
+                    className="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-start gap-3 py-3"
                     data-testid="month-planned-event-row"
                   >
                     <span
@@ -572,59 +594,38 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             </div>
           </section>
 
-          <section className="finance-section">
-            <p className="text-sm font-semibold text-muted">Štednja i slobodan novac</p>
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <div className="border-b py-3">
-                <p className="text-xs text-muted">Plan doprinosa</p>
-                <p className="money mt-1 font-extrabold">{formatRsd(summary.savings.planned)}</p>
-                <p className="mt-1 text-xs text-muted">istorijski plan meseca</p>
-              </div>
-              <div className="border-b py-3">
-                <p className="text-xs text-muted">Prebačeno u štednju</p>
-                <p className="money mt-1 font-extrabold">
-                  {formatRsd(actuals.savingsContributions)}
-                </p>
-                <p className="mt-1 text-xs text-muted">{savingsTransfers.length} transfera</p>
-              </div>
-              <div className="border-b py-3">
-                <p className="text-xs text-muted">Preostali doprinos</p>
-                <p className="money mt-1 font-extrabold">{formatRsd(summary.savings.remaining)}</p>
-                <p className="mt-1 text-xs text-muted">do mesečnog plana i ciljnog iznosa</p>
-              </div>
-              <div className="border-b py-3">
-                <p className="text-xs text-muted">Slobodan plan</p>
-                <p
-                  className={`money mt-1 font-extrabold ${plan.freeCash < 0 ? 'text-danger' : ''}`}
-                >
-                  {formatRsd(plan.freeCash)}
-                </p>
-                <p className="mt-1 text-xs text-muted">prihod − svi planovi</p>
-              </div>
-            </div>
+          <section className="min-w-0">
+            <h2 className="border-b pb-3 text-lg font-bold">Štednja i saldo plana</h2>
+            <dl className="divide-y text-sm">
+              {(
+                [
+                  ['Plan štednje', summary.savings.planned],
+                  ['Prebačeno u štednju', summary.savings.actual],
+                  ['Preostali doprinos', summary.savings.remaining],
+                  ['Saldo plana', summary.plannedFreeCash],
+                ] as const
+              ).map(([label, amount]) => (
+                <div className="flex flex-wrap justify-between gap-x-2 py-3" key={label}>
+                  <dt>{label}</dt>
+                  <dd className={`money font-bold ${amount < 0 ? 'text-danger' : ''}`}>
+                    {formatRsd(amount)}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <p className="text-xs leading-5 text-muted">
+              Saldo plana je razlika između planiranih prihoda i svih planiranih izdvajanja.
+            </p>
           </section>
 
-          <section className="finance-section">
-            <div className="p-4">
+          <section className="min-w-0">
+            <div className="pb-3">
               <h2 className="mt-1 font-bold">Transakcije u mesecu</h2>
             </div>
             <div className="max-h-80 divide-y overflow-y-auto border-t">
               {recent.map((transaction) => (
-                <div key={transaction.id} className="flex items-center gap-3 p-4 text-sm">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold">{transaction.description}</p>
-                    <p className="text-xs text-muted">{formatDate(transaction.date)}</p>
-                  </div>
-                  <p
-                    className={`money font-bold ${transaction.type === 'expense' ? 'text-danger' : transaction.type === 'income' ? 'text-accent' : ''}`}
-                  >
-                    {transaction.type === 'expense'
-                      ? '−'
-                      : transaction.type === 'income'
-                        ? '+'
-                        : ''}
-                    {formatRsd(Math.abs(transaction.amount))}
-                  </p>
+                <div key={transaction.id} className="py-3">
+                  <TransactionSummary transaction={transaction} accounts={accountsById} />
                 </div>
               ))}
               {!recent.length ? (

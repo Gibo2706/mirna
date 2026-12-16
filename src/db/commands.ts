@@ -859,8 +859,6 @@ export async function recordDebtPayment(input: {
 
 export async function saveCommitment(value: FixedCommitment): Promise<void> {
   commitmentSchema.parse(value);
-  if (value.endDate && value.endDate < value.startDate)
-    throw new Error('Krajnji datum nije validan.');
   await requireAccount(value.accountId);
   await requireCategory(value.categoryId, 'expense');
   await auditedFinanceTransaction([db.commitments], async (audit) => {

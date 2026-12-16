@@ -102,15 +102,20 @@ const finishProductTour = async (page: Page) => {
   await page.getByRole('button', { name: /Završi/ }).click();
 };
 
-const seedPlan = async (page: Page) => {
+const seedPlan = async (page: Page, courseDebtPlan?: number) => {
   await resetDatabase(page);
-  await expect(page.getByRole('heading', { name: /Planiraj\. Beleži/ })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
   await page.getByRole('button', { name: /Uvezi backup/ }).click();
   const data = createSyntheticFinanceFixtureData(
     defaultSyntheticFinanceFixtureInput(new Date('2032-07-28T10:00:00.000Z')),
   );
+  if (courseDebtPlan !== undefined) {
+    data.debts.find((debt) => debt.id === 'debt_course')!.plannedMonthlyPayment = courseDebtPlan;
+  }
   const backup = JSON.stringify({
     schemaVersion: 3,
     exportedAt: '2032-07-28T10:00:00.000Z',
@@ -152,12 +157,16 @@ test('cold start paints the local shell before the application bundle is ready',
   const navigation = page.goto('/');
   await expect(page.getByLabel('Mirna se pokreće')).toBeVisible({ timeout: 5_000 });
   await navigation;
-  await expect(page.getByRole('heading', { name: /Planiraj\. Beleži/ })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }),
+  ).toBeVisible();
 });
 
 test('a clean new user gets a structurally minimal generic onboarding plan', async ({ page }) => {
   await resetDatabase(page);
-  await expect(page.getByRole('heading', { name: /Planiraj\. Beleži/ })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }),
+  ).toBeVisible();
 
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await expect(
@@ -175,7 +184,7 @@ test('a clean new user gets a structurally minimal generic onboarding plan', asy
   await finishProductTour(page);
   await page.getByRole('button', { name: 'Idi na početnu' }).click();
   await expect(page.getByRole('heading', { name: /jul 2032/i })).toBeVisible();
-  await expect(page.getByText('Još nemaš cilj štednje.')).toBeVisible();
+  await expect(page.getByText('Još nemate cilj štednje.')).toBeVisible();
 
   const databaseJson = await readDatabaseJson(page);
   expect(databaseJson).toContain('"name":"Tekući račun"');
@@ -269,7 +278,9 @@ test('a populated V2.2.1 user bypasses onboarding with every financial store pre
   const before = await readDatabaseJson(page);
   await page.reload();
   await expect(page.getByRole('heading', { name: /jul 2032/i })).toBeVisible();
-  await expect(page.getByRole('heading', { name: /Planiraj\. Beleži/ })).toHaveCount(0);
+  await expect(
+    page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }),
+  ).toHaveCount(0);
   expect(await readDatabaseJson(page)).toBe(before);
 });
 
@@ -728,6 +739,12 @@ test('planned salary and independent marketplace income create distinct actual i
   await page.getByRole('link', { name: /Transakcije/ }).click();
   await expect(page.getByText('Plata', { exact: true })).toHaveCount(1);
   await expect(page.getByText('Prodaja opreme', { exact: true })).toHaveCount(1);
+
+  await navigate(page, 'Prognoza');
+  const july = page.getByRole('button', { name: /jul 2032/i });
+  await july.click();
+  await expect(july).toContainText('Primljeno 191.600 RSD');
+  await expect(july.getByText('Očekivani prihod').locator('..')).toContainText('0 RSD');
 });
 
 test('a manual transaction note stays editable and searchable', async ({ page }) => {
@@ -753,7 +770,7 @@ test('a manual transaction note stays editable and searchable', async ({ page })
 test('goal-funded spending and self/external debt payments preserve cash semantics', async ({
   page,
 }) => {
-  await seedPlan(page);
+  await seedPlan(page, 20_000);
   await receiveFirstPlannedIncome(page);
 
   await navigate(page, 'Ciljevi');
@@ -772,8 +789,10 @@ test('goal-funded spending and self/external debt payments preserve cash semanti
   await page.getByRole('button', { name: /Plati sa Štednja — stručna radionica/ }).click();
   await expect(page.getByText('Događaj je označen kao plaćen.')).toBeVisible();
 
-  await navigate(page, 'Više');
-  await page.getByRole('link', { name: /Dugovi/ }).click();
+  await navigate(page, 'Početna');
+  const debtPayment = page.getByRole('link', { name: /Otplata dugova/ });
+  await expect(debtPayment).toContainText('20.000 RSD');
+  await debtPayment.click();
   const courseDebt = page
     .getByRole('heading', { name: 'Program stručnog kursa', exact: true })
     .locator('xpath=ancestor::div[contains(@class,"rounded-card")][1]');
@@ -781,13 +800,22 @@ test('goal-funded spending and self/external debt payments preserve cash semanti
   await page.getByLabel('Iznos').fill('11000');
   await page.getByRole('button', { name: 'Sačuvaj otplatu' }).click();
   await expect(page.getByText('Otplata je evidentirana.')).toBeVisible();
+  await expect(courseDebt).toContainText('63.000 RSD');
 
   await courseDebt.getByRole('button', { name: 'Evidentiraj otplatu' }).click();
   await page.getByLabel('Ko je platio').selectOption('external');
   await page.getByLabel('Iznos').fill('7000');
   await page.getByRole('button', { name: 'Sačuvaj korekciju duga' }).click();
-  await expect(page.getByText('Otplata je evidentirana.')).toBeVisible();
   await expect(courseDebt).toContainText('56.000 RSD');
+  await expect(page.getByText('Otplata je evidentirana.').last()).toBeVisible();
+
+  await navigate(page, 'Početna');
+  await expect(debtPayment).toContainText('2.000 RSD');
+  await page
+    .getByRole('button', { name: /Bezbedno za trošenje|Nedostaje do kraja meseca/ })
+    .click();
+  await expect(page.getByText('Za otplatu dugova').locator('..')).toContainText('−2.000 RSD');
+  await page.getByRole('button', { name: 'Zatvori', exact: true }).click();
 
   await navigate(page, 'Više');
   await page.getByRole('link', { name: /Transakcije/ }).click();
@@ -812,10 +840,14 @@ test('protected event top-up is atomic, idempotent, and preserves historical goa
   await page.getByRole('button', { name: /Prebaci 240.000 RSD/ }).click();
   await expect(page.getByText(/Novac je prebačen u štednju/)).toBeVisible();
 
+  // Pay after the scheduled October event, with August and September in the past.
+  await page.clock.setSystemTime(new Date('2032-10-21T12:00:00+02:00'));
   await navigate(page, 'Više');
   await page.getByRole('link', { name: /Planirani događaji/ }).click();
   await page.getByRole('button', { name: 'Detalji događaja Preseljenje i depozit' }).click();
   await page.getByRole('button', { name: 'Označi kao plaćeno' }).click();
+  await expect(page.getByLabel('Datum plaćanja')).toHaveValue('2032-10-21');
+  await page.getByLabel('Datum plaćanja').fill('2032-10-20');
   await expect(page.getByText(/Na računu Štednja — preseljenje imaš 240.000 RSD/)).toBeVisible();
   await expect(page.getByText(/nedostaje 6.000 RSD/)).toBeVisible();
 
@@ -849,6 +881,7 @@ test('protected event top-up is atomic, idempotent, and preserves historical goa
         relocationBalance: number;
         eventExpenses: number;
         eventTopUps: number;
+        dates: string[];
       }>((resolve, reject) => {
         const request = indexedDB.open('mirna-finance');
         request.onerror = () => reject(request.error ?? new Error('Baza nije otvorena.'));
@@ -867,6 +900,7 @@ test('protected event top-up is atomic, idempotent, and preserves historical goa
               amount: number;
               accountId: string;
               toAccountId?: string;
+              date: string;
               plannedEventId?: string;
               occurrenceKey?: string;
             }>;
@@ -886,6 +920,13 @@ test('protected event top-up is atomic, idempotent, and preserves historical goa
             resolve({
               checkingBalance: balance('acct_checking'),
               relocationBalance: balance('acct_relocation'),
+              dates: transactions
+                .filter(
+                  (entry) =>
+                    entry.plannedEventId === 'event_relocation' ||
+                    entry.occurrenceKey === 'event-funding:event_relocation',
+                )
+                .map((entry) => entry.date),
               eventExpenses: transactions.filter(
                 (entry) => entry.plannedEventId === 'event_relocation',
               ).length,
@@ -905,6 +946,7 @@ test('protected event top-up is atomic, idempotent, and preserves historical goa
     relocationBalance: 0,
     eventExpenses: 1,
     eventTopUps: 1,
+    dates: ['2032-10-20', '2032-10-20'],
   });
 
   await navigate(page, 'Ciljevi');
@@ -917,7 +959,7 @@ test('protected event top-up is atomic, idempotent, and preserves historical goa
   await navigate(page, 'Mesec');
   const monthInput = page.getByLabel('Izaberi mesec');
   await monthInput.fill('2032-08');
-  const contributionPlan = page.getByText('Plan doprinosa', { exact: true }).locator('xpath=..');
+  const contributionPlan = page.getByText('Plan štednje', { exact: true }).locator('xpath=..');
   await expect(contributionPlan).toContainText('113.000 RSD');
   await monthInput.fill('2032-09');
   await expect(contributionPlan).toContainText('87.000 RSD');
@@ -1080,7 +1122,9 @@ test('forecast scenario is isolated and JSON/Markdown export can restore data', 
 
   await page.getByRole('button', { name: 'Obriši' }).click();
   await page.getByRole('button', { name: 'Obriši sve' }).click();
-  await expect(page.getByRole('heading', { name: /Planiraj\. Beleži/ })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
   await page.getByRole('button', { name: /Uvezi backup/ }).click();

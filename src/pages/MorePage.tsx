@@ -32,12 +32,12 @@ const Row = ({
   label: string;
   detail?: string;
 }) => (
-  <Link to={to} className="flex min-h-16 items-center gap-3 px-1 transition hover:bg-surface-2">
+  <Link to={to} className="flex min-h-14 items-center gap-3 transition hover:bg-surface-2">
     <span className="grid w-6 shrink-0 place-items-center text-muted">
       <Icon size={19} />
     </span>
-    <span className="min-w-0 flex-1 font-semibold">{label}</span>
-    {detail ? <span className="text-xs text-muted">{detail}</span> : null}
+    <span className="min-w-0 flex-1 wrap-anywhere text-sm font-semibold sm:text-base">{label}</span>
+    {detail ? <span className="max-w-[38%] text-right text-xs text-muted">{detail}</span> : null}
     <ChevronRight size={17} className="text-muted" />
   </Link>
 );
@@ -56,14 +56,10 @@ export const MorePage = ({
   syncEnabled?: boolean;
 }) => (
   <main className="screen">
-    <PageHeader
-      eyebrow="Kontrola"
-      title="Više"
-      description="Upravljajte planom, podacima i izgledom aplikacije."
-    />
+    <PageHeader title="Više" />
     <div className="grid gap-5 lg:grid-cols-2">
       <section>
-        <h2 className="mb-2 px-1 text-sm font-bold text-muted">Novac</h2>
+        <h2 className="mb-2 text-lg font-bold">Novac</h2>
         <div className="divide-y border-y">
           <Row
             to="/more/income"
@@ -119,7 +115,7 @@ export const MorePage = ({
       </section>
       <div className="grid content-start gap-5">
         <section>
-          <h2 className="mb-2 px-1 text-sm font-bold text-muted">Brzi unos i prognoza</h2>
+          <h2 className="mb-2 text-lg font-bold">Brzi unos i prognoza</h2>
           <div className="divide-y border-y">
             <Row
               to="/more/presets"
@@ -136,10 +132,10 @@ export const MorePage = ({
           </div>
         </section>
         <section>
-          <h2 className="mb-2 px-1 text-sm font-bold text-muted">Podaci i alati</h2>
+          <h2 className="mb-2 text-lg font-bold">Podaci i alati</h2>
           <div className="divide-y border-y">
             {syncEnabled ? (
-              <Row to="/more/sync" icon={CloudCog} label="Sinhronizacija" detail="E2EE" />
+              <Row to="/more/sync" icon={CloudCog} label="Sinhronizacija" detail="Šifrovano" />
             ) : null}
             <Row
               to="/more/data"
@@ -156,7 +152,7 @@ export const MorePage = ({
           </div>
         </section>
         <section>
-          <h2 className="mb-2 px-1 text-sm font-bold text-muted">Aplikacija</h2>
+          <h2 className="mb-2 text-lg font-bold">Aplikacija</h2>
           <div className="divide-y border-y">
             <Row
               to="/more/appearance"

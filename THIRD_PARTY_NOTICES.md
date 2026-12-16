@@ -21,6 +21,12 @@ BSD-2-Clause, BSD-3-Clause, MPL-2.0, and combined MIT/ISC declarations. Exact
 package names, versions, integrity hashes, and dependency relationships are
 recorded in `package-lock.json`.
 
+## Manrope
+
+The Latin and Latin Extended variable font files from [Fontsource](https://fontsource.org/fonts/manrope)
+(`@fontsource-variable/manrope` 5.3.2) are distributed with the app.
+Copyright 2019 The Manrope Project Authors. See [SIL Open Font License 1.1](public/fonts/Manrope-OFL.txt).
+
 ## Dexie.js notice
 
 ```text

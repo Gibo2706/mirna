@@ -458,4 +458,34 @@ describe('export and import formats', () => {
     expect(markdown).toContain('- Difference: 0 RSD');
     expect(markdown.match(/- Status: OK/g)).toHaveLength(2);
   });
+  it('counts exactly the last 30 calendar days and carries outstanding items in the export', () => {
+    const data = emptyFinanceData();
+    data.plannedEvents.push({
+      id: 'event',
+      title: 'Servis',
+      date: '2026-06-01',
+      plannedAmount: 2500,
+      categoryId: expenseCategory.id,
+      accountId: checking.id,
+      createdAt: checking.createdAt,
+    });
+    data.transactions = ['2026-06-30', '2026-07-01', '2026-07-30', '2026-07-31'].map((date, i) =>
+      tx({
+        id: date,
+        type: 'expense',
+        amount: [9000, 500, 250, 12000][i],
+        date,
+        categoryId: expenseCategory.id,
+      }),
+    );
+    const report = createChatGptMarkdown(
+      { ...data, settingsRecord: settings },
+      new Date(2026, 6, 30, 12),
+    );
+    expect(report.split('## Last 30 days')[1]?.split('## Forecast')[0]).toContain(
+      'Trošak: 750 RSD',
+    );
+    expect(report).toContain('Unpaid from earlier months: 2500 RSD');
+    expect(report).toContain('75.750 RSD');
+  });
 });

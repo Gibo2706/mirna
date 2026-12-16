@@ -20,7 +20,17 @@ These rules are authoritative across UI, database commands, imports and tests.
 - Income already included in the onboarding balance starts its plan next month;
   no synthetic receipt is created.
 - One primary salary plan may be active in the dataset.
-- Monthly overrides preserve historical plans.
+- Monthly overrides preserve historical plans. An explicit zero skips that
+  month's budget. An empty override restores the default.
+- Receiving an income occurrence closes it at the recorded amount. Only
+  unreceived occurrences contribute to expected income.
+- Unpaid earlier commitments and events remain reserved separately from this
+  month's plan. Late payments affect the ledger on their actual payment date.
+  Forecasts deduct earlier obligations once, from the opening projection.
+- Active budgets for the same category share a spending pool. Sum the plans
+  before subtracting the category's actual expenses once.
+- Forecasts deduct only outstanding budgets and debt installments after
+  accounting for entries already recorded for the projected month.
 
 ## Goals and protected money
 
@@ -36,7 +46,11 @@ These rules are authoritative across UI, database commands, imports and tests.
 - Accounts with ledger history cannot change their protected classification;
   goals with account history cannot be reassigned to another account.
 - A new Patch-created goal account always has opening balance 0.
-- Protected money is excluded from spendable cash.
+- Protected money is excluded from spendable cash. Count each protected
+  balance and planned contribution once when covering earlier and current
+  obligations. Reserve only the uncovered amount from spendable funds.
+- A goal target date warns about the deadline. The contribution schedule and
+  remaining target determine how long to reserve contributions.
 - A sinking goal may be marked used only through its linked event lifecycle.
 - A reserve remains replenishable and cannot use the sinking-goal `usedAt`
   state.

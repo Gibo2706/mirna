@@ -1,17 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowDownLeft,
-  ArrowRightLeft,
-  ArrowUpRight,
-  ChevronRight,
-  ReceiptText,
-  Scale,
-  Trash2,
-} from 'lucide-react';
+import { ChevronRight, ReceiptText, Trash2 } from 'lucide-react';
 import type { FinanceSnapshot, LedgerTransaction } from '@/domain/types';
 import { deleteTransaction, saveTransaction, unlinkCommitmentPayment } from '@/db/commands';
-import { formatDate } from '@/lib/dates';
-import { formatRsd, parseIntegerInput } from '@/lib/format';
+import { TransactionSummary } from './TransactionSummary';
+import { parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -116,59 +108,22 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
       {transactions.length ? (
         <>
           <Card className="divide-y p-0">
-            {visibleTransactions.map((transaction) => {
-              const account = accountsById.get(transaction.accountId);
-              const destination = transaction.toAccountId
-                ? accountsById.get(transaction.toAccountId)
-                : undefined;
-              return (
-                <div key={transaction.id} className="flex items-start gap-3 p-4">
-                  <span
-                    className={`grid size-10 shrink-0 place-items-center rounded-xl ${transaction.type === 'expense' ? 'bg-danger-soft text-danger' : transaction.type === 'income' ? 'bg-accent-soft text-accent' : 'bg-surface-2 text-muted'}`}
-                  >
-                    {transaction.type === 'income' ? (
-                      <ArrowDownLeft size={18} />
-                    ) : transaction.type === 'expense' ? (
-                      <ArrowUpRight size={18} />
-                    ) : transaction.type === 'transfer' ? (
-                      <ArrowRightLeft size={18} />
-                    ) : (
-                      <Scale size={18} />
-                    )}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-2 break-words text-sm font-bold">
-                      {transaction.description}
-                    </p>
-                    <p className="mt-1 break-words text-xs leading-5 text-muted">
-                      {formatDate(transaction.date)} · {account?.name}
-                      {destination ? ` → ${destination.name}` : ''}
-                    </p>
-                  </div>
-                  <p
-                    className={`money shrink-0 whitespace-nowrap text-sm font-extrabold ${transaction.type === 'expense' ? 'text-danger' : transaction.type === 'income' ? 'text-accent' : ''}`}
-                  >
-                    {transaction.type === 'expense'
-                      ? '−'
-                      : transaction.type === 'income'
-                        ? '+'
-                        : ''}
-                    {formatRsd(Math.abs(transaction.amount))}
-                  </p>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    onClick={() => {
-                      setEditing(transaction);
-                      setError('');
-                    }}
-                    aria-label={`Detalji ${transaction.description}`}
-                  >
-                    <ChevronRight size={17} />
-                  </Button>
-                </div>
-              );
-            })}
+            {visibleTransactions.map((transaction) => (
+              <div key={transaction.id} className="flex items-center gap-2 py-3 pl-4 pr-2">
+                <TransactionSummary transaction={transaction} accounts={accountsById} />
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  onClick={() => {
+                    setEditing(transaction);
+                    setError('');
+                  }}
+                  aria-label={`Detalji ${transaction.description}`}
+                >
+                  <ChevronRight size={17} />
+                </Button>
+              </div>
+            ))}
           </Card>
           {visibleTransactions.length < transactions.length ? (
             <Button

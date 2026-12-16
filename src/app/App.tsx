@@ -82,7 +82,7 @@ const AppContent = ({ syncConfig }: { readonly syncConfig: SyncClientConfig }) =
     }
     return (
       <Suspense fallback={<StartupScreen />}>
-        <OnboardingPage snapshot={snapshot} />
+        <OnboardingPage snapshot={snapshot} syncEnabled={syncConfig.enabled} />
       </Suspense>
     );
   }

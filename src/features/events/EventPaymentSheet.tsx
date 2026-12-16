@@ -4,10 +4,10 @@ import { calculateAccountBalances } from '@/domain/calculations';
 import { ProtectedSpendingPreview } from '@/features/transactions/ProtectedSpendingPreview';
 import { getProtectedSpendingImpacts } from '@/features/transactions/protectedSpending';
 import { markPlannedEventPaid } from '@/db/commands';
-import { formatDate } from '@/lib/dates';
+import { formatDate, todayIso } from '@/lib/dates';
 import { formatRsd } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
-import { Field, Select } from '@/components/ui/Field';
+import { Field, Input, Select } from '@/components/ui/Field';
 import { Sheet } from '@/components/ui/Sheet';
 
 export const EventPaymentSheet = ({
@@ -37,6 +37,7 @@ export const EventPaymentSheet = ({
   );
   const [paymentAccountId, setPaymentAccountId] = useState('');
   const [topUpFromAccountId, setTopUpFromAccountId] = useState('');
+  const [paymentDate, setPaymentDate] = useState(todayIso);
   const [changingAccount, setChangingAccount] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -48,6 +49,7 @@ export const EventPaymentSheet = ({
       spendableAccounts.find(
         (account) => account.id === snapshot.settingsRecord.defaultAccountId,
       ) ?? spendableAccounts[0];
+    setPaymentDate(todayIso());
     setPaymentAccountId(event.accountId);
     setTopUpFromAccountId(defaultSpendable?.id ?? '');
     setChangingAccount(false);
@@ -63,7 +65,9 @@ export const EventPaymentSheet = ({
   const shortfall = Math.max(0, event.plannedAmount - available);
   const needsTopUp = Boolean(paymentAccount?.protected && shortfall > 0);
   const canPay =
-    Boolean(paymentAccount) && (shortfall === 0 || (needsTopUp && Boolean(topUpFromAccountId)));
+    Boolean(paymentDate) &&
+    Boolean(paymentAccount) &&
+    (shortfall === 0 || (needsTopUp && Boolean(topUpFromAccountId)));
   const sourceAccount = spendableAccounts.find((account) => account.id === topUpFromAccountId);
 
   const pay = async () => {
@@ -74,6 +78,7 @@ export const EventPaymentSheet = ({
     try {
       await markPlannedEventPaid({
         eventId: event.id,
+        date: paymentDate,
         paymentAccountId: paymentAccount.id,
         topUpFromAccountId: needsTopUp ? topUpFromAccountId : undefined,
       });
@@ -100,6 +105,9 @@ export const EventPaymentSheet = ({
       description={`${formatDate(event.date)} · ${formatRsd(event.plannedAmount)}`}
     >
       <div className="grid gap-4">
+        <Field label="Datum plaćanja">
+          <Input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} />
+        </Field>
         {changingAccount ? (
           <Field label="Račun plaćanja" hint="Promena je eksplicitna i čuva se na događaju.">
             <Select

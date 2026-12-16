@@ -110,7 +110,9 @@ const expectPairedBootstrap = async (page: Page): Promise<void> => {
 
 const seedSyntheticPlan = async (page: Page): Promise<void> => {
   await page.goto(`${ENABLED_APP_ORIGIN}/`);
-  await expect(page.getByRole('heading', { name: /Planiraj\. Beleži/ })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
   await page.getByRole('button', { name: /Uvezi backup/ }).click();
@@ -491,7 +493,8 @@ const alterChecksum = (code: string): string =>
   `${code.slice(0, -1)}${code.endsWith('0') ? '1' : '0'}`;
 
 const startPairingRequest = async (page: Page, deviceName: string): Promise<string> => {
-  await page.goto(`${ENABLED_APP_ORIGIN}/more/sync`);
+  await page.goto(`${ENABLED_APP_ORIGIN}/`);
+  await page.getByRole('link', { name: 'Poveži uređaj ili obnovi podatke' }).click();
   await expect(page.getByRole('heading', { name: 'Sinhronizacija' })).toBeVisible();
   await page.getByRole('button', { name: 'Poveži ovaj uređaj' }).click();
   await page.getByLabel('Naziv ovog uređaja').fill(deviceName);
@@ -1516,7 +1519,10 @@ test('disabled build exposes no sync entry point and makes no sync request', asy
   });
   const page = await context.newPage();
   await page.goto(`${DISABLED_APP_ORIGIN}/more/sync`);
-  await expect(page.getByRole('heading', { name: /Planiraj\. Beleži/ })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }),
+  ).toBeVisible();
+  await expect(page.getByRole('link', { name: /Poveži uređaj/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Poveži ovaj uređaj' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Izgubljeni su svi uređaji' })).toHaveCount(0);
   await page.waitForTimeout(500);

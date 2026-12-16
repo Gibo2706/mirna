@@ -102,7 +102,7 @@ export default defineConfig(({ mode }) => {
         workbox: {
           navigateFallback: '/index.html',
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,html}'],
+          globPatterns: ['**/*.{js,css,html,woff2}'],
         },
       }),
     ],

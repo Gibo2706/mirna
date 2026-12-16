@@ -155,11 +155,7 @@ export const QuickAddSheet = ({
           if (!savingRef.current) onOpenChange(nextOpen);
         }}
         title={preset ? preset.name : 'Brzi unos'}
-        description={
-          preset
-            ? 'Proverite detalje i sačuvajte.'
-            : 'Izaberite preset, proverite podatke i potvrdite unos.'
-        }
+        description={preset ? 'Proverite detalje i sačuvajte.' : undefined}
       >
         {!preset ? (
           <>
@@ -168,16 +164,20 @@ export const QuickAddSheet = ({
                 Najpre dodajte račun u sekciji Više → Računi.
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <div className="divide-y border-y">
                 {presets.map((item) => (
                   <button
                     key={item.id}
-                    className="min-h-16 rounded-xl border-b bg-surface p-3 text-left transition hover:border-accent active:scale-[0.98]"
+                    className="flex min-h-14 w-full items-center gap-3 py-2 text-left transition-colors hover:bg-surface-2"
                     onClick={() => choosePreset(item)}
                   >
-                    <span className="text-2xl">{item.emoji}</span>
-                    <span className="mt-3 block text-sm font-bold">{item.name}</span>
-                    <span className="mt-0.5 block text-xs text-muted">
+                    <span aria-hidden="true" className="w-6 shrink-0 text-center text-lg">
+                      {item.emoji}
+                    </span>
+                    <span className="min-w-0 flex-1 wrap-anywhere text-sm font-bold">
+                      {item.name}
+                    </span>
+                    <span className="money text-right text-sm text-muted">
                       {item.amount ? formatRsd(item.amount) : 'Unesite iznos'}
                     </span>
                   </button>
@@ -185,7 +185,7 @@ export const QuickAddSheet = ({
               </div>
             )}
             <Button
-              variant="outline"
+              variant="primary"
               className="mt-4 w-full"
               onClick={() =>
                 setPreset({

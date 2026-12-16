@@ -3,8 +3,10 @@ import { z } from 'zod';
 const safeInteger = z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER);
 const money = safeInteger.nonnegative();
 const positiveMoney = money.positive();
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const monthKey = z.string().regex(/^\d{4}-\d{2}$/);
+const isoDate = z.iso.date();
+const monthKey = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+const validPeriod = (value: { startDate: string; endDate?: string }) =>
+  !value.endDate || value.endDate >= value.startDate;
 const timestamp = z.string().datetime();
 const id = z.string().min(1);
 
@@ -70,36 +72,40 @@ export const transactionSchema = z
     }
   });
 
-export const plannedIncomeSchema = z.object({
-  id,
-  name: z.string().min(1),
-  amount: positiveMoney,
-  categoryId: id,
-  accountId: id,
-  frequency: z.enum(['monthly', 'weekly', 'yearly']),
-  startDate: isoDate,
-  endDate: isoDate.optional(),
-  expectedDay: z.number().int().min(1).max(31).optional(),
-  active: z.boolean(),
-  isPrimarySalary: z.boolean(),
-  notes: z.string().optional(),
-  createdAt: timestamp,
-});
+export const plannedIncomeSchema = z
+  .object({
+    id,
+    name: z.string().min(1),
+    amount: positiveMoney,
+    categoryId: id,
+    accountId: id,
+    frequency: z.enum(['monthly', 'weekly', 'yearly']),
+    startDate: isoDate,
+    endDate: isoDate.optional(),
+    expectedDay: z.number().int().min(1).max(31).optional(),
+    active: z.boolean(),
+    isPrimarySalary: z.boolean(),
+    notes: z.string().optional(),
+    createdAt: timestamp,
+  })
+  .refine(validPeriod, { path: ['endDate'], message: 'Kraj perioda je pre početka.' });
 
-export const commitmentSchema = z.object({
-  id,
-  name: z.string().min(1),
-  amount: positiveMoney,
-  categoryId: id,
-  accountId: id,
-  frequency: z.enum(['monthly', 'weekly', 'yearly']),
-  startDate: isoDate,
-  endDate: isoDate.optional(),
-  dueDay: z.number().int().min(1).max(31),
-  active: z.boolean(),
-  notes: z.string().optional(),
-  createdAt: timestamp,
-});
+export const commitmentSchema = z
+  .object({
+    id,
+    name: z.string().min(1),
+    amount: positiveMoney,
+    categoryId: id,
+    accountId: id,
+    frequency: z.enum(['monthly', 'weekly', 'yearly']),
+    startDate: isoDate,
+    endDate: isoDate.optional(),
+    dueDay: z.number().int().min(1).max(31),
+    active: z.boolean(),
+    notes: z.string().optional(),
+    createdAt: timestamp,
+  })
+  .refine(validPeriod, { path: ['endDate'], message: 'Kraj perioda je pre početka.' });
 
 export const variableBudgetSchema = z.object({
   id,
@@ -133,6 +139,17 @@ export const goalSchema = goalV2Schema
     usedAt: isoDate.optional(),
   })
   .superRefine((goal, context) => {
+    if (
+      goal.contributionStartMonth &&
+      goal.contributionEndMonth &&
+      goal.contributionStartMonth > goal.contributionEndMonth
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['contributionEndMonth'],
+        message: 'Kraj štednje je pre početka.',
+      });
+    }
     if (goal.goalType === 'reserve' && goal.usedAt) {
       context.addIssue({
         code: 'custom',

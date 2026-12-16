@@ -30,7 +30,6 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const [details, setDetails] = useState<VariableBudget | null>(null);
   const [deleting, setDeleting] = useState<VariableBudget | null>(null);
   const [overrideMonth, setOverrideMonth] = useState(currentMonthKey());
-  const [overrideAmount, setOverrideAmount] = useState(0);
   const [error, setError] = useState('');
   const categories = snapshot.categories.filter(
     (category) => category.kind === 'expense' && !category.archived,
@@ -39,7 +38,6 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const open = (budget: VariableBudget) => {
     setEditing(budget);
     setOverrideMonth(currentMonthKey());
-    setOverrideAmount(budget.overrides[currentMonthKey()] ?? 0);
     setError('');
   };
 
@@ -133,12 +131,9 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             onSubmit={(event) => {
               event.preventDefault();
               void (async () => {
-                const overrides = { ...editing.overrides };
-                if (overrideAmount > 0) overrides[overrideMonth] = overrideAmount;
-                else delete overrides[overrideMonth];
                 setError('');
                 try {
-                  await saveVariableBudget({ ...editing, overrides });
+                  await saveVariableBudget(editing);
                   setEditing(null);
                   success('Budžet je sačuvan.');
                 } catch (caught) {
@@ -183,15 +178,23 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                     value={overrideMonth}
                     onChange={(event) => {
                       setOverrideMonth(event.target.value);
-                      setOverrideAmount(editing.overrides[event.target.value] ?? 0);
                     }}
                   />
                 </Field>
-                <Field label="Poseban iznos" hint="0 uklanja izuzetak.">
+                <Field
+                  label="Poseban iznos"
+                  hint="Prazno vraća osnovni iznos. Unesite 0 da preskočite mesec."
+                >
                   <Input
                     inputMode="numeric"
-                    value={overrideAmount || ''}
-                    onChange={(event) => setOverrideAmount(parseIntegerInput(event.target.value))}
+                    disabled={!overrideMonth}
+                    value={editing.overrides[overrideMonth] ?? ''}
+                    onChange={(event) => {
+                      const overrides = { ...editing.overrides };
+                      if (!event.target.value) delete overrides[overrideMonth];
+                      else overrides[overrideMonth] = parseIntegerInput(event.target.value);
+                      setEditing({ ...editing, overrides });
+                    }}
                   />
                 </Field>
               </div>

@@ -114,9 +114,7 @@ export const GoalsPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   return (
     <main className="screen">
       <PageHeader
-        eyebrow="Štednja"
         title="Ciljevi"
-        description="Odvojite za važne stvari. Koristite kada zatreba."
         action={
           <Button
             onClick={() =>
@@ -135,10 +133,11 @@ export const GoalsPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         }
       />
 
-      <section className="mb-7 border-b pb-6">
-        <p className="text-sm text-muted">Ukupno u namenskoj štednji</p>
-        <p className="money mt-1 text-4xl font-bold tracking-tight">{formatRsd(totalSaved)}</p>
-        <p className="mt-2 text-sm text-muted">Odvojeno od novca za svakodnevno trošenje.</p>
+      <section className="border-b pb-5">
+        <p className="text-sm text-muted">Ukupno za ciljeve</p>
+        <p className="money mt-1 wrap-anywhere text-3xl font-extrabold tracking-tight sm:text-4xl">
+          {formatRsd(totalSaved)}
+        </p>
       </section>
       {goals.length ? (
         <div className="grid gap-x-8 lg:grid-cols-2">
@@ -162,13 +161,15 @@ export const GoalsPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   onClick={() => setDetails(goal)}
                   aria-label={`Detalji cilja ${goal.name}`}
                 >
-                  <Target size={22} className="shrink-0 text-accent" />
                   <div className="min-w-0 flex-1">
-                    <h2 className="text-xl font-bold">{goal.name}</h2>
+                    <h2 className="wrap-anywhere text-lg font-extrabold">{goal.name}</h2>
                     <p className="mt-1 text-xs text-muted">
                       {goal.goalType === 'reserve' ? 'Rezervni fond' : 'Namenski cilj'}
                     </p>
                   </div>
+                  <span className="money text-sm font-bold text-accent">
+                    {progress.percentage}%
+                  </span>
                   <ChevronRight size={18} className="shrink-0 text-muted" />
                 </button>
                 <p className="money text-2xl font-bold">
@@ -177,7 +178,7 @@ export const GoalsPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                     / {formatRsd(goal.targetAmount)}
                   </span>
                 </p>
-                <Progress className="my-3 h-1.5" value={progress.percentage} />
+                <Progress label={goal.name} className="my-3 h-1.5" value={progress.percentage} />
                 <p className="text-sm text-muted">
                   {progress.lifecycle === 'used'
                     ? 'Iskorišćeno · namena je završena'
@@ -191,7 +192,7 @@ export const GoalsPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   · još {formatRsd(contribution.effectiveRemainingContribution)}
                 </p>
                 {progress.lifecycle !== 'used' ? (
-                  <div className="mt-4 grid gap-2 min-[390px]:grid-cols-2">
+                  <div className="mt-4 grid grid-cols-2 gap-2 [&>button]:px-2 max-[359px]:[&>button]:text-xs">
                     <Button
                       onClick={() => openContribution(goal)}
                       disabled={progress.remaining === 0}
@@ -209,7 +210,7 @@ export const GoalsPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 ) : null}
                 {progress.current <= 0 ? (
                   <p className="mt-2 text-xs text-muted">
-                    Sredstva možete koristiti nakon prve uplate.
+                    Novac možete koristiti posle prve uplate.
                   </p>
                 ) : progress.remaining === 0 ? (
                   <p className="mt-2 text-xs text-muted">Cilj je popunjen.</p>
