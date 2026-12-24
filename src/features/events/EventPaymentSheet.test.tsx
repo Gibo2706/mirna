@@ -77,6 +77,19 @@ describe('EventPaymentSheet', () => {
     expect(pay()).toBeEnabled();
   });
 
+  it.each([
+    ['archived', [checking, { ...savings, archived: true }]],
+    ['missing', [checking]],
+  ])('lets the only active account be chosen when the planned one is %s', (_label, accounts) => {
+    render(<EventPaymentSheet {...props} snapshot={{ ...snapshot, accounts }} />);
+    const selector = screen.getByLabelText(/Račun plaćanja/);
+    expect(selector).toHaveDisplayValue('Izaberite račun');
+    expect(screen.getByText('Račun više nije dostupan. Izaberite drugi račun.')).toBeVisible();
+    expect(pay()).toBeDisabled();
+    change(selector, checking.id);
+    expect(pay()).toBeEnabled();
+  });
+
   it('keeps focus on the account selector until explicitly closed when opening with an archived account', () => {
     render(
       <EventPaymentSheet

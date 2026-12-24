@@ -1,6 +1,7 @@
 import { calculateDebtProgress } from '@/domain/calculations';
 import { isGoalCompletionEvent } from '@/domain/goals';
 import { commitmentFundingKey } from '@/domain/payments';
+import { findSettledCommitment, findSettledIncome } from '@/domain/recurrence';
 import type { FinanceSnapshot, LedgerTransaction } from '@/domain/types';
 import { formatRsd } from '@/lib/format';
 
@@ -24,13 +25,23 @@ export const describeDeletionEffects = (
   const effects: string[] = [];
   const funding = findFunding(snapshot, transaction);
   const { occurrenceKey } = transaction;
+  const remaining = snapshot.transactions.filter(({ id }) => id !== transaction.id);
   const accountName = (id: string) => snapshot.accounts.find((item) => item.id === id)?.name ?? '';
 
   if (transaction.source === 'commitment' && occurrenceKey) {
     const commitment = snapshot.commitments.find(
       ({ id }) => id === occurrenceKey.slice(0, occurrenceKey.lastIndexOf(':')),
     );
-    if (commitment) effects.push(`Obaveza „${commitment.name}” ponovo će biti neplaćena.`);
+    if (commitment) {
+      const left = findSettledCommitment(commitment, occurrenceKey, remaining);
+      effects.push(
+        !left
+          ? `Obaveza „${commitment.name}” više nema ovaj termin u planu, pa ga neće ponovo tražiti.`
+          : left.paidTransactionId
+            ? `Obaveza „${commitment.name}” ostaje plaćena jer za isti termin postoji još jedno plaćanje.`
+            : `Obaveza „${commitment.name}” ponovo će biti neplaćena.`,
+      );
+    }
     if (funding) {
       effects.push(
         `Briše se i prenos iz štednje: ${formatRsd(funding.amount)} vraća se na račun „${accountName(funding.accountId)}”.`,
@@ -38,9 +49,18 @@ export const describeDeletionEffects = (
     }
   }
 
-  if (transaction.plannedIncomeId) {
+  if (transaction.plannedIncomeId && occurrenceKey) {
     const income = snapshot.plannedIncomes.find(({ id }) => id === transaction.plannedIncomeId);
-    if (income) effects.push(`Prihod „${income.name}” ponovo će biti označen kao neprimljen.`);
+    if (income) {
+      const left = findSettledIncome(income, occurrenceKey, remaining);
+      effects.push(
+        !left
+          ? `Prihod „${income.name}” više nema ovaj termin u planu, pa ga neće ponovo očekivati.`
+          : left.receivedTransactionId
+            ? `Prihod „${income.name}” ostaje primljen jer za isti termin postoji još jedna uplata.`
+            : `Prihod „${income.name}” ponovo će biti označen kao neprimljen.`,
+      );
+    }
   }
 
   const event = snapshot.plannedEvents.find((item) => item.paidTransactionId === transaction.id);
@@ -64,11 +84,13 @@ export const describeDeletionEffects = (
   const payment = snapshot.debtPayments.find((item) => item.transactionId === transaction.id);
   const debt = snapshot.debts.find(({ id }) => id === payment?.debtId);
   if (payment && debt) {
-    const { remaining } = calculateDebtProgress(
+    const progress = calculateDebtProgress(
       debt,
       snapshot.debtPayments.filter((item) => item.debtId === debt.id && item.id !== payment.id),
     );
-    effects.push(`Dug prema „${debt.creditor}” ponovo će iznositi ${formatRsd(remaining)}.`);
+    effects.push(
+      `Dug prema „${debt.creditor}” ponovo će iznositi ${formatRsd(progress.remaining)}.`,
+    );
   }
 
   if (transaction.goalId) {

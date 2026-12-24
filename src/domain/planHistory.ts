@@ -140,6 +140,19 @@ export function assertPlanAccountActive(
   );
 }
 
+/** Removing a payment may not reopen a finished plan on an account archived since. */
+export function assertPlanCanReopen(
+  account: Account | undefined,
+  planLabel: string,
+  previous: PlanAccountUse,
+  next: PlanAccountUse,
+): void {
+  if (!account?.archived || previous.open || !next.open) return;
+  throw new Error(
+    `Račun „${account.name}” je arhiviran, a uklanjanjem plaćanja ponovo se otvara ${planLabel}. Prvo vratite račun iz arhive.`,
+  );
+}
+
 /** Archived accounts leave the spendable total, so nothing still planned may depend on one. */
 export function assertAccountCanBeArchived(
   account: Account,

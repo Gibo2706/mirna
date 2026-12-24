@@ -4,7 +4,7 @@ import type { FinanceSnapshot, PlannedEvent } from '@/domain/types';
 import { deletePlannedEvent, savePlannedEvent } from '@/db/commands';
 import { createId } from '@/lib/id';
 import { formatDate, todayIso } from '@/lib/dates';
-import { parseIntegerInput } from '@/lib/format';
+import { formatRsd, parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -40,6 +40,10 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const events = [...snapshot.plannedEvents].sort((left, right) =>
     left.date.localeCompare(right.date),
   );
+  /** What was really paid, or the plan while nothing is. */
+  const amount = (event: PlannedEvent) =>
+    snapshot.transactions.find(({ id }) => id === event.paidTransactionId)?.amount ??
+    event.plannedAmount;
   const categoryName = (event: PlannedEvent) =>
     snapshot.categories.find((category) => category.id === event.categoryId)?.name ?? '—';
   const accountName = (event: PlannedEvent) =>
@@ -99,12 +103,15 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                     {event.title}
                   </span>
                   <MoneyValue
-                    value={event.plannedAmount}
+                    value={amount(event)}
                     className="self-start text-sm font-extrabold"
                     data-testid="planned-event-amount"
                   />
                   <span className="min-w-0 break-words text-xs leading-5 text-muted">
                     {formatDate(event.date)} · {categoryName(event)}
+                    {amount(event) !== event.plannedAmount
+                      ? ` · Planirano ${formatRsd(event.plannedAmount)}`
+                      : ''}
                   </span>
                   <StatusBadge
                     tone={eventStatus.tone}
@@ -142,9 +149,12 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       >
         {details ? (
           <div>
-            <MoneyValue value={details.plannedAmount} className="text-3xl font-extrabold" />
+            <MoneyValue value={amount(details)} className="text-3xl font-extrabold" />
             <div className="mt-5">
               <dl>
+                {amount(details) !== details.plannedAmount ? (
+                  <InfoRow label="Planirano" value={formatRsd(details.plannedAmount)} />
+                ) : null}
                 <InfoRow label="Datum" value={formatDate(details.date)} />
                 <InfoRow label="Kategorija" value={categoryName(details)} />
                 <InfoRow label="Račun" value={accountName(details)} />

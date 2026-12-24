@@ -24,6 +24,7 @@ import {
   deleteDebt,
   deleteExternalDebtPayment,
   deletePlannedIncome,
+  deleteSalaryScenario,
   deleteTransaction,
   markCommitmentPaid,
   markPlannedEventPaid,
@@ -39,6 +40,7 @@ import {
   savePreset,
   saveTransaction,
   saveVariableBudget,
+  updateSettings,
 } from './commands';
 import { db, financeTables } from './database';
 import { readFinanceData } from './queries';
@@ -205,6 +207,40 @@ describe('saves validate inside their write transaction', () => {
       };
       await Promise.allSettled([savePlannedEvent({ ...paid, notes: 'Nova beleška' }), remove()]);
       expect((await db.plannedEvents.get(event.id))?.paidTransactionId).toBeUndefined();
+      assertFinanceDataIntegrity(await readFinanceData());
+    }
+  });
+});
+
+describe('settings keep only references that exist', () => {
+  const scenario = {
+    id: 'scenario',
+    name: 'Novi posao',
+    monthlyAmount: 1,
+    startMonth: '2026-07',
+    createdAt,
+  };
+
+  it.each([
+    [
+      'salary scenario',
+      () => updateSettings({ activeSalaryScenarioId: scenario.id }),
+      () => deleteSalaryScenario(scenario.id),
+    ],
+    [
+      'default account',
+      () => updateSettings({ defaultAccountId: spare.id }),
+      () => deleteAccount(spare.id),
+    ],
+  ])('never points to a %s deleted meanwhile', async (_label, choose, remove) => {
+    for (let reads = 0; reads < 8; reads += 1) {
+      await reset();
+      await db.salaryScenarios.add(scenario);
+      const later = async () => {
+        for (let step = 0; step < reads; step += 1) await db.settings.get('settings');
+        await remove();
+      };
+      await Promise.allSettled([choose(), later()]);
       assertFinanceDataIntegrity(await readFinanceData());
     }
   });

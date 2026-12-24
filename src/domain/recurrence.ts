@@ -157,6 +157,26 @@ export function getAllCommitmentOccurrences(
     .sort((left, right) => left.date.localeCompare(right.date));
 }
 
+/** The month whose plan holds the period that a stored key settles. */
+const settledMonth = (
+  key: string,
+  { frequency, startDate }: Pick<FixedCommitment, 'frequency' | 'startDate'>,
+): MonthKey =>
+  frequency === 'yearly'
+    ? `${settledPeriod(key, frequency)}-${startDate.slice(5, 7)}`
+    : occurrencePeriod(key).slice(0, 7);
+
+/** The occurrence a stored payment key settles today, or nothing if the plan no longer has it. */
+export const findSettledCommitment = (
+  commitment: FixedCommitment,
+  key: string,
+  transactions: LedgerTransaction[],
+): CommitmentOccurrence | undefined =>
+  getCommitmentOccurrences(commitment, settledMonth(key, commitment), transactions).find(
+    (item) =>
+      settledPeriod(item.key, commitment.frequency) === settledPeriod(key, commitment.frequency),
+  );
+
 /** Only dated, still open obligations carry forward. A budget is not a bill. */
 export function getPriorUnpaid(
   commitments: FixedCommitment[],
@@ -268,6 +288,18 @@ export function getPlannedIncomeOccurrences(
       };
     });
 }
+
+/** The occurrence a stored receipt key settles today, or nothing if the plan no longer has it. */
+export const findSettledIncome = (
+  plannedIncome: PlannedIncome,
+  key: string,
+  transactions: LedgerTransaction[],
+): PlannedIncomeOccurrence | undefined =>
+  getPlannedIncomeOccurrences(plannedIncome, settledMonth(key, plannedIncome), transactions).find(
+    (item) =>
+      settledPeriod(item.key, plannedIncome.frequency) ===
+      settledPeriod(key, plannedIncome.frequency),
+  );
 
 export function getAllPlannedIncomeOccurrences(
   plannedIncomes: PlannedIncome[],

@@ -64,6 +64,10 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   });
   const receipts = new Map(snapshot.transactions.map((item) => [item.id, item]));
   const accountsById = new Map(snapshot.accounts.map((account) => [account.id, account]));
+  // A plan may still name an archived account. Money can only arrive on an active one.
+  const receivedAccount = accountsById.get(receivedAccountId);
+  const activeReceivedAccountId =
+    receivedAccount && !receivedAccount.archived ? receivedAccountId : '';
   const incomeOccurrences = getAllPlannedIncomeOccurrences(
     snapshot.plannedIncomes,
     month,
@@ -147,7 +151,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         month: receivingIncome.month,
         receivedDate,
         amount: receivedAmount,
-        accountId: receivedAccountId,
+        accountId: activeReceivedAccountId,
         notes: receivedNote,
       });
       setReceivingIncome(null);
@@ -564,6 +568,8 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             <div className="divide-y border-t">
               {events.map((event) => {
                 const overdue = !event.paidTransactionId && event.date < todayIso();
+                const amount =
+                  receipts.get(event.paidTransactionId ?? '')?.amount ?? event.plannedAmount;
                 return (
                   <div
                     key={event.id}
@@ -578,6 +584,11 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                     <div className="min-w-0 flex-1">
                       <p className="line-clamp-2 break-words text-sm font-bold">{event.title}</p>
                       <p className="mt-1 text-xs text-muted">{formatDate(event.date)}</p>
+                      {amount !== event.plannedAmount ? (
+                        <p className="mt-1 text-xs text-muted">
+                          Planirano {formatRsd(event.plannedAmount)}
+                        </p>
+                      ) : null}
                       <StatusBadge
                         className="mt-2"
                         tone={
@@ -588,12 +599,11 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                       </StatusBadge>
                     </div>
                     <div className="grid justify-items-end gap-2">
-                      <MoneyValue value={event.plannedAmount} className="text-sm" />
+                      <MoneyValue value={amount} className="text-sm" />
                       {!event.paidTransactionId ? (
                         <Button
                           size="icon"
                           variant="ghost"
-                          disabled={event.plannedAmount <= 0}
                           onClick={() => void payEvent(event.id)}
                           aria-label={`Označi kao plaćeno: ${event.title}`}
                         >
@@ -684,11 +694,19 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   onChange={(event) => setReceivedDate(event.target.value)}
                 />
               </Field>
-              <Field label="Račun">
+              <Field
+                label="Račun"
+                hint={
+                  receivedAccount?.archived
+                    ? `Račun „${receivedAccount.name}” iz plana je arhiviran. Izaberite gde je novac stigao.`
+                    : undefined
+                }
+              >
                 <Select
-                  value={receivedAccountId}
+                  value={activeReceivedAccountId}
                   onChange={(event) => setReceivedAccountId(event.target.value)}
                 >
+                  {!activeReceivedAccountId ? <option value="">Izaberite račun</option> : null}
                   {snapshot.accounts
                     .filter((account) => !account.archived)
                     .map((account) => (
@@ -728,7 +746,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 incomeSaving ||
                 receivedAmount <= 0 ||
                 !receivedDate ||
-                !receivedAccountId ||
+                !activeReceivedAccountId ||
                 (receivingIncome.month > liveCurrentMonth && !futureIncomeConfirmed)
               }
             >

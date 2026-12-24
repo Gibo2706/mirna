@@ -167,6 +167,25 @@ describe('Mirna Plan Blueprint v1', () => {
     await expect(importPlanBlueprint(preview)).rejects.toThrow('Unesite sva trenutna stanja');
   });
 
+  it('judges past events by the local day just after midnight', () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'Europe/Belgrade';
+    vi.useFakeTimers({ now: new Date('2026-07-16T22:30:00.000Z'), toFake: ['Date'] });
+    try {
+      const warned = (date: string) => {
+        const blueprint = validBlueprint();
+        blueprint.plannedEvents[0].date = date;
+        return parse(blueprint).warnings.some((warning) => warning.includes('već prošao'));
+      };
+      expect(warned('2026-07-16')).toBe(true);
+      expect(warned('2026-07-17')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it('distinguishes a confirmed zero balance from an unknown balance', () => {
     const blueprint = validBlueprint();
     blueprint.accounts[0].startingBalance = 0;

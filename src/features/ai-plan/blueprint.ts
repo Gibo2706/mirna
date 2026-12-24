@@ -7,6 +7,7 @@ import { db, financeTables } from '@/db/database';
 import { readRawFinanceDataInTransaction } from '@/db/finance-data';
 import { auditFinanceDataChanges, auditedFinanceTransaction } from '@/db/sync/mutation-audit';
 import { readFinanceData } from '@/db/queries';
+import { todayIso } from '@/lib/dates';
 import { createId } from '@/lib/id';
 
 export const PLAN_BLUEPRINT_VERSION = 1;
@@ -398,9 +399,7 @@ const createPlanBlueprintPreview = (blueprint: PlanBlueprint): PlanBlueprintPrev
       ...(blueprint.debts.length
         ? ['Dugovi se unose bez ranijih uplata. Proverite koliko je upisano da dugujete.']
         : []),
-      ...(blueprint.plannedEvents.some(
-        (value) => value.date < new Date().toISOString().slice(0, 10),
-      )
+      ...(blueprint.plannedEvents.some((value) => value.date < todayIso())
         ? ['Neki događaj ima datum koji je već prošao. Biće upisan kao neplaćen.']
         : []),
     ],

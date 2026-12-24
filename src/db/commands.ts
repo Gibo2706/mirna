@@ -14,6 +14,7 @@ import {
   assertCommitmentKeepsHistory,
   assertGoalKeepsAccount,
   assertPlanAccountActive,
+  assertPlanCanReopen,
   assertPlannedIncomeKeepsHistory,
   commitmentAccountUse,
   eventAccountUse,
@@ -236,7 +237,36 @@ export async function deleteCategory(categoryId: string): Promise<void> {
   });
 }
 
-export async function saveTransaction(transaction: LedgerTransaction): Promise<void> {
+const reviewedFields = [
+  'type',
+  'amount',
+  'accountId',
+  'toAccountId',
+  'date',
+  'categoryId',
+  'source',
+  'occurrenceKey',
+  'plannedIncomeId',
+  'plannedEventId',
+  'goalId',
+  'debtPaymentId',
+] as const satisfies readonly (keyof LedgerTransaction)[];
+
+/** Sync or another tab may change a record while its details or a confirmation are open. */
+const assertStillReviewed = (
+  current: LedgerTransaction | undefined,
+  reviewed: LedgerTransaction | undefined,
+): void => {
+  if (reviewed && reviewedFields.some((field) => current?.[field] !== reviewed[field])) {
+    throw new Error('Transakcija je u međuvremenu promenjena. Pregledajte je ponovo.');
+  }
+};
+
+/** Pass the record the person saw as `reviewed` to refuse overwriting a newer version of it. */
+export async function saveTransaction(
+  transaction: LedgerTransaction,
+  reviewed?: LedgerTransaction,
+): Promise<void> {
   parseReadable(transactionSchema, transaction);
   if (transaction.source !== 'manual' && transaction.source !== 'quick-add') {
     throw new Error('Povezane transakcije menjajte kroz odgovarajući finansijski tok.');
@@ -251,6 +281,8 @@ export async function saveTransaction(transaction: LedgerTransaction): Promise<v
     throw new Error('Ručna transakcija ne sme preuzeti vezu sistemskog plana.');
   }
   await auditedFinanceTransaction([db.accounts, db.categories, db.transactions], async (audit) => {
+    const existing = await db.transactions.get(transaction.id);
+    assertStillReviewed(existing, reviewed);
     await requireAccount(transaction.accountId);
     if (transaction.toAccountId) await requireAccount(transaction.toAccountId);
     if (transaction.categoryId && transaction.type === 'income') {
@@ -260,10 +292,9 @@ export async function saveTransaction(transaction: LedgerTransaction): Promise<v
       await requireCategory(transaction.categoryId, 'expense');
     }
 
-    const [accounts, transactions, existing] = await Promise.all([
+    const [accounts, transactions] = await Promise.all([
       db.accounts.toArray(),
       db.transactions.toArray(),
-      db.transactions.get(transaction.id),
     ]);
     if (
       existing &&
@@ -349,6 +380,8 @@ export interface DeletedTransaction {
   /** The event and goal as they were before the deletion changed them. */
   readonly event?: PlannedEvent;
   readonly goal?: SavingsGoal;
+  /** Other entries that already settled the same planned period when this one was deleted. */
+  readonly settledBy: readonly string[];
   /** The related records as the deletion left them. */
   readonly related: Awaited<ReturnType<typeof readRelatedRecords>>;
 }
@@ -377,9 +410,65 @@ export async function deleteExternalDebtPayment(paymentId: string): Promise<void
   });
 }
 
-/** Returns what `restoreDeletedTransaction` needs, or nothing if it was already deleted. */
+/** Every other entry that settles the same period of the same plan. */
+const findOtherSettlements = (
+  transaction: LedgerTransaction,
+  {
+    commitment,
+    plannedIncome,
+  }: Pick<DeletedTransaction['related'], 'commitment' | 'plannedIncome'>,
+  transactions: LedgerTransaction[],
+): LedgerTransaction[] => {
+  const plan = commitment ?? plannedIncome;
+  if (!plan || !transaction.occurrenceKey) return [];
+  const period = settledPeriod(transaction.occurrenceKey, plan.frequency);
+  return transactions.filter(
+    (item) =>
+      item.id !== transaction.id &&
+      (commitment ? isCommitmentPayment(item, plan.id) : isPlannedIncomeReceipt(item, plan.id)) &&
+      settledPeriod(item.occurrenceKey!, plan.frequency) === period,
+  );
+};
+
+/** An archived account has no open plans, so removing a payment may not create one there. */
+const assertPaymentCanBeRemoved = async (transaction: LedgerTransaction): Promise<void> => {
+  const { source, occurrenceKey, plannedEventId } = transaction;
+  if (source === 'commitment' && occurrenceKey) {
+    const commitmentId = occurrenceKey.slice(0, occurrenceKey.lastIndexOf(':'));
+    const commitment = await db.commitments.get(commitmentId);
+    if (!commitment) return;
+    const payments = await db.transactions
+      .where('occurrenceKey')
+      .startsWith(`${commitmentId}:`)
+      .toArray();
+    assertPlanCanReopen(
+      await db.accounts.get(commitment.accountId),
+      `obaveza „${commitment.name}”`,
+      commitmentAccountUse(commitment, payments),
+      commitmentAccountUse(
+        commitment,
+        payments.filter(({ id }) => id !== transaction.id),
+      ),
+    );
+  }
+  const event = plannedEventId ? await db.plannedEvents.get(plannedEventId) : undefined;
+  if (event?.paidTransactionId === transaction.id) {
+    assertPlanCanReopen(
+      await db.accounts.get(event.accountId),
+      `događaj „${event.title}”`,
+      eventAccountUse(event),
+      eventAccountUse({ ...event, paidTransactionId: undefined }),
+    );
+  }
+};
+
+/**
+ * Returns what `restoreDeletedTransaction` needs, or nothing if it was already deleted.
+ * Pass the record the person saw as `reviewed` to refuse deleting a newer version of it.
+ */
 export async function deleteTransaction(
   transactionId: string,
+  reviewed?: LedgerTransaction,
 ): Promise<DeletedTransaction | undefined> {
   return auditedFinanceTransaction(
     [
@@ -395,6 +484,8 @@ export async function deleteTransaction(
     async (audit) => {
       const transaction = await db.transactions.get(transactionId);
       if (!transaction) return undefined;
+      assertStillReviewed(transaction, reviewed);
+      await assertPaymentCanBeRemoved(transaction);
       let removedFunding: LedgerTransaction | undefined;
       let removedPayment: DebtPayment | undefined;
       let previousEvent: PlannedEvent | undefined;
@@ -469,20 +560,23 @@ export async function deleteTransaction(
       }
       await db.transactions.delete(transactionId);
       await audit.delete('transaction', transaction);
-      const after = calculateAccountBalances(accounts, await db.transactions.toArray());
+      const remaining = await db.transactions.toArray();
+      const after = calculateAccountBalances(accounts, remaining);
       // Synced devices can already share a negative balance; only a worse one is refused.
       if (accounts.some(({ id }) => after[id] < 0 && after[id] < before[id])) {
         throw new Error(
           'Brisanje bi spustilo stanje računa ispod nule. Prvo ispravite povezano trošenje.',
         );
       }
+      const related = await readRelatedRecords(transaction, removedFunding, removedPayment);
       return {
         transaction,
         funding: removedFunding,
         debtPayment: removedPayment,
         event: previousEvent,
         goal: previousGoal,
-        related: await readRelatedRecords(transaction, removedFunding, removedPayment),
+        settledBy: findOtherSettlements(transaction, related, remaining).map(({ id }) => id),
+        related,
       };
     },
   );
@@ -493,29 +587,22 @@ const sameRecord = (left: unknown, right: unknown): boolean =>
   canonicalizeJson(normalizeSyncJsonValue(right ?? null));
 
 const assertNotSettledAgain = (
-  { transaction, funding }: DeletedTransaction,
+  { transaction, funding, settledBy }: DeletedTransaction,
   { commitment, plannedIncome, event }: DeletedTransaction['related'],
   transactions: LedgerTransaction[],
 ): void => {
-  const settles = (plan: FixedCommitment | PlannedIncome, item: LedgerTransaction): boolean =>
-    settledPeriod(item.occurrenceKey!, plan.frequency) ===
-    settledPeriod(transaction.occurrenceKey!, plan.frequency);
-  if (
-    commitment &&
-    transactions.some(
-      (item) => isCommitmentPayment(item, commitment.id) && settles(commitment, item),
-    )
-  ) {
+  // An old backup may hold two payments for one period; only a new one blocks the undo.
+  const settledSince = findOtherSettlements(
+    transaction,
+    { commitment, plannedIncome },
+    transactions,
+  ).some(({ id }) => !settledBy.includes(id));
+  if (commitment && settledSince) {
     throw new Error(
       `Obaveza „${commitment.name}” je u međuvremenu ponovo plaćena, pa obrisano plaćanje nije vraćeno.`,
     );
   }
-  if (
-    plannedIncome &&
-    transactions.some(
-      (item) => isPlannedIncomeReceipt(item, plannedIncome.id) && settles(plannedIncome, item),
-    )
-  ) {
+  if (plannedIncome && settledSince) {
     throw new Error(
       `Prihod „${plannedIncome.name}” je u međuvremenu ponovo primljen, pa obrisana uplata nije vraćena.`,
     );
@@ -818,11 +905,12 @@ export async function linkTransactionToCommitment(input: {
 
 /** Remove the plan association while preserving the original expense and its identity. */
 export async function unlinkCommitmentPayment(transactionId: string): Promise<void> {
-  await auditedFinanceTransaction([db.transactions], async (audit) => {
+  await auditedFinanceTransaction([db.accounts, db.commitments, db.transactions], async (audit) => {
     const previous = await db.transactions.get(transactionId);
     if (!previous || previous.source !== 'commitment' || !previous.occurrenceKey) {
       throw new Error('Plaćanje obaveze ne postoji.');
     }
+    await assertPaymentCanBeRemoved(previous);
     if (
       await db.transactions
         .where('occurrenceKey')
@@ -897,7 +985,7 @@ export async function markPlannedIncomeReceived(input: {
       const plannedIncome = await db.plannedIncomes.get(input.plannedIncomeId);
       if (!plannedIncome) throw new Error('Planirani prihod ne postoji.');
       const accountId = input.accountId ?? plannedIncome.accountId;
-      await requireAccount(accountId);
+      const account = await requireAccount(accountId);
       await requireCategory(plannedIncome.categoryId, 'income');
       const receipts = await db.transactions
         .where('plannedIncomeId')
@@ -910,6 +998,7 @@ export async function markPlannedIncomeReceived(input: {
         throw new Error('Ovaj prihod nije planiran za izabrani mesec.');
       }
       if (occurrence.receivedTransactionId) return occurrence.receivedTransactionId;
+      if (account.archived) throw new Error('Izaberite aktivan račun na koji je novac stigao.');
       const amount = input.amount ?? occurrence.amount;
       const transaction: LedgerTransaction = {
         id: createId('tx'),
@@ -1109,6 +1198,9 @@ export async function contributeToGoal(input: {
       throw new Error('Uplata cilja mora doći sa raspoloživog računa.');
     }
     const linkedAccount = await requireAccount(goal.linkedAccountId);
+    if (sourceAccount.archived || linkedAccount.archived) {
+      throw new Error('Izaberite aktivan račun za uplatu u cilj.');
+    }
     if (!linkedAccount.protected) {
       throw new Error('Namenski račun cilja mora biti zaštićen.');
     }
@@ -1175,7 +1267,8 @@ export async function recordDebtPayment(input: {
         if (!input.accountId || !input.categoryId) {
           throw new Error('Lična otplata mora imati račun i kategoriju.');
         }
-        await requireAccount(input.accountId);
+        const account = await requireAccount(input.accountId);
+        if (account.archived) throw new Error('Izaberite aktivan račun za otplatu.');
         await requireCategory(input.categoryId, 'expense');
         await requireAvailableFunds(input.accountId, input.amount);
         const transaction: LedgerTransaction = {
@@ -1519,14 +1612,14 @@ export async function deleteSalaryScenario(scenarioId: string): Promise<void> {
 export async function updateSettings(
   changes: Partial<Omit<AppSettings, 'id' | 'createdAt' | 'updatedAt'>>,
 ): Promise<void> {
-  if (changes.defaultAccountId) await requireAccount(changes.defaultAccountId);
-  if (
-    changes.activeSalaryScenarioId &&
-    !(await db.salaryScenarios.get(changes.activeSalaryScenarioId))
-  ) {
-    throw new Error('Scenario plate ne postoji.');
-  }
-  await auditedFinanceTransaction([db.settings], async (audit) => {
+  await auditedFinanceTransaction([db.settings, db.accounts, db.salaryScenarios], async (audit) => {
+    if (changes.defaultAccountId) await requireAccount(changes.defaultAccountId);
+    if (
+      changes.activeSalaryScenarioId &&
+      !(await db.salaryScenarios.get(changes.activeSalaryScenarioId))
+    ) {
+      throw new Error('Scenario plate ne postoji.');
+    }
     const previous = await db.settings.get('settings');
     if (!previous) throw new Error('Podešavanja ne postoje.');
     const updated = { ...previous, ...changes, updatedAt: nowIso() };
