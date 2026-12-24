@@ -3,6 +3,17 @@ import { getCommitmentOccurrences, getPlannedIncomeOccurrences } from '@/domain/
 import { canLinkCommitmentExpense, commitmentFundingKey } from '@/domain/payments';
 import { isGoalCompletionEvent } from '@/domain/goals';
 import {
+  assertAccountCanBeArchived,
+  assertCommitmentKeepsHistory,
+  assertGoalKeepsAccount,
+  assertPlanAccountActive,
+  assertPlannedIncomeKeepsHistory,
+  commitmentAccountUse,
+  eventAccountUse,
+  goalAccountUse,
+  plannedIncomeAccountUse,
+} from '@/domain/planHistory';
+import {
   accountSchema,
   categorySchema,
   commitmentSchema,
@@ -21,6 +32,7 @@ import type {
   AppSettings,
   Category,
   Debt,
+  DebtPayment,
   FixedCommitment,
   LedgerTransaction,
   PlannedEvent,
@@ -30,9 +42,12 @@ import type {
   SavingsGoal,
   VariableBudget,
 } from '@/domain/types';
+import { parseReadable } from '@/domain/validation';
+import { currentMonthKey, formatDate } from '@/lib/dates';
+import { formatRsd } from '@/lib/format';
 import { createId } from '@/lib/id';
 import { db, financeTables } from './database';
-import { auditedFinanceTransaction } from './sync/mutation-audit';
+import { auditedFinanceTransaction, type SyncMutationAudit } from './sync/mutation-audit';
 
 const nowIso = (): string => new Date().toISOString();
 
@@ -73,13 +88,21 @@ const requireAvailableFunds = async (
 };
 
 export async function saveAccount(account: Account): Promise<void> {
-  accountSchema.parse(account);
+  parseReadable(accountSchema, account);
   if (account.openingBalance < 0) {
     throw new Error(
       'Početno stanje ne može biti negativno jer Mirna ne modeluje dozvoljeni minus.',
     );
   }
-  await auditedFinanceTransaction([db.accounts, db.transactions, db.goals], async (audit) => {
+  const tables = [
+    db.accounts,
+    db.transactions,
+    db.goals,
+    db.commitments,
+    db.plannedIncomes,
+    db.plannedEvents,
+  ];
+  await auditedFinanceTransaction(tables, async (audit) => {
     const previous = await db.accounts.get(account.id);
     const transactions = await db.transactions.toArray();
     if (
@@ -94,8 +117,25 @@ export async function saveAccount(account: Account): Promise<void> {
         'Račun sa istorijom ili ciljem ne može menjati namenu štednje. Dodajte novi račun.',
       );
     }
-    if ((calculateAccountBalances([account], transactions)[account.id] ?? 0) < 0) {
+    const balanceOf = (value: Account) =>
+      calculateAccountBalances([value], transactions)[value.id] ?? 0;
+    const balance = balanceOf(account);
+    // A synced device can already hold a negative balance; its other details stay editable.
+    if (balance < 0 && !(previous && balance >= balanceOf(previous))) {
       throw new Error('Početno stanje bi spustilo trenutno stanje računa ispod nule.');
+    }
+    if (previous && !previous.archived && account.archived) {
+      const [goals, commitments, plannedIncomes, plannedEvents] = await Promise.all([
+        db.goals.toArray(),
+        db.commitments.toArray(),
+        db.plannedIncomes.toArray(),
+        db.plannedEvents.toArray(),
+      ]);
+      assertAccountCanBeArchived(
+        account,
+        { goals, commitments, plannedIncomes, plannedEvents, transactions },
+        currentMonthKey(),
+      );
     }
     await db.accounts.put(account);
     await audit.upsert('account', previous, account);
@@ -103,44 +143,52 @@ export async function saveAccount(account: Account): Promise<void> {
 }
 
 export async function deleteAccount(accountId: string): Promise<void> {
-  const settings = await db.settings.get('settings');
-  const [transactionCount, referenceCount] = await Promise.all([
-    db.transactions
-      .filter(
-        (transaction) =>
-          transaction.accountId === accountId || transaction.toAccountId === accountId,
-      )
-      .count(),
-    Promise.all([
+  const tables = [
+    db.accounts,
+    db.settings,
+    db.transactions,
+    db.commitments,
+    db.goals,
+    db.plannedEvents,
+    db.plannedIncomes,
+    db.presets,
+  ];
+  await auditedFinanceTransaction(tables, async (audit) => {
+    const settings = await db.settings.get('settings');
+    const references = await Promise.all([
+      db.transactions
+        .filter(
+          (transaction) =>
+            transaction.accountId === accountId || transaction.toAccountId === accountId,
+        )
+        .count(),
       db.commitments.where('accountId').equals(accountId).count(),
       db.goals.where('linkedAccountId').equals(accountId).count(),
       db.plannedEvents.where('accountId').equals(accountId).count(),
       db.plannedIncomes.where('accountId').equals(accountId).count(),
       db.presets.filter((preset) => preset.defaultAccountId === accountId).count(),
-    ]).then((counts) => counts.reduce((sum, count) => sum + count, 0)),
-  ]);
-  if (transactionCount > 0 || referenceCount > 0 || settings?.defaultAccountId === accountId) {
-    throw new Error(
-      'Račun ima povezane podatke i ne može biti obrisan. Arhivirajte ga umesto toga.',
-    );
-  }
-  await auditedFinanceTransaction([db.accounts], async (audit) => {
+    ]);
+    if (references.some((count) => count > 0) || settings?.defaultAccountId === accountId) {
+      throw new Error(
+        'Račun ima povezane podatke i ne može biti obrisan. Arhivirajte ga umesto toga.',
+      );
+    }
     const previous = await db.accounts.get(accountId);
     await db.accounts.delete(accountId);
     await audit.delete('account', previous);
   });
 }
 
-export async function saveCategory(category: Category): Promise<void> {
-  categorySchema.parse(category);
-  await auditedFinanceTransaction([db.categories], async (audit) => {
-    const previous = await db.categories.get(category.id);
-    await db.categories.put(category);
-    await audit.upsert('category', previous, category);
-  });
-}
+const categoryReferenceTables = [
+  db.transactions,
+  db.commitments,
+  db.variableBudgets,
+  db.plannedEvents,
+  db.plannedIncomes,
+  db.presets,
+];
 
-export async function deleteCategory(categoryId: string): Promise<void> {
+const isCategoryUsed = async (categoryId: string): Promise<boolean> => {
   const references = await Promise.all([
     db.transactions.where('categoryId').equals(categoryId).count(),
     db.commitments.where('categoryId').equals(categoryId).count(),
@@ -149,10 +197,28 @@ export async function deleteCategory(categoryId: string): Promise<void> {
     db.plannedIncomes.where('categoryId').equals(categoryId).count(),
     db.presets.filter((preset) => preset.categoryId === categoryId).count(),
   ]);
-  if (references.some((count) => count > 0)) {
-    throw new Error('Kategorija se koristi i ne može biti obrisana. Arhivirajte je umesto toga.');
-  }
-  await auditedFinanceTransaction([db.categories], async (audit) => {
+  return references.some((count) => count > 0);
+};
+
+export async function saveCategory(category: Category): Promise<void> {
+  parseReadable(categorySchema, category);
+  await auditedFinanceTransaction([db.categories, ...categoryReferenceTables], async (audit) => {
+    const previous = await db.categories.get(category.id);
+    if (previous && previous.kind !== category.kind && (await isCategoryUsed(category.id))) {
+      throw new Error(
+        'Kategorija koja se koristi ne može promeniti tip. Dodajte novu kategoriju drugog tipa.',
+      );
+    }
+    await db.categories.put(category);
+    await audit.upsert('category', previous, category);
+  });
+}
+
+export async function deleteCategory(categoryId: string): Promise<void> {
+  await auditedFinanceTransaction([db.categories, ...categoryReferenceTables], async (audit) => {
+    if (await isCategoryUsed(categoryId)) {
+      throw new Error('Kategorija se koristi i ne može biti obrisana. Arhivirajte je umesto toga.');
+    }
     const previous = await db.categories.get(categoryId);
     await db.categories.delete(categoryId);
     await audit.delete('category', previous);
@@ -160,7 +226,7 @@ export async function deleteCategory(categoryId: string): Promise<void> {
 }
 
 export async function saveTransaction(transaction: LedgerTransaction): Promise<void> {
-  transactionSchema.parse(transaction);
+  parseReadable(transactionSchema, transaction);
   if (transaction.source !== 'manual' && transaction.source !== 'quick-add') {
     throw new Error('Povezane transakcije menjajte kroz odgovarajući finansijski tok.');
   }
@@ -199,6 +265,17 @@ export async function saveTransaction(transaction: LedgerTransaction): Promise<v
     ) {
       throw new Error('Povezane transakcije menjajte kroz odgovarajući finansijski tok.');
     }
+    for (const accountId of [transaction.accountId, transaction.toAccountId]) {
+      const account = accounts.find((value) => value.id === accountId);
+      if (
+        account?.archived &&
+        existing?.accountId !== accountId &&
+        existing?.toAccountId !== accountId
+      ) {
+        throw new Error(`Račun „${account.name}” je arhiviran. Izaberite aktivan račun.`);
+      }
+    }
+    const balances = calculateAccountBalances(accounts, transactions);
     const nextTransactions = [
       ...transactions.filter((value) => value.id !== transaction.id),
       transaction,
@@ -213,7 +290,8 @@ export async function saveTransaction(transaction: LedgerTransaction): Promise<v
       ].filter((value): value is string => Boolean(value)),
     );
     for (const accountId of affectedAccountIds) {
-      if ((nextBalances[accountId] ?? 0) < 0) {
+      const next = nextBalances[accountId] ?? 0;
+      if (next < 0 && next < (balances[accountId] ?? 0)) {
         const account = accounts.find((value) => value.id === accountId);
         throw new Error(
           `Transakcija bi spustila račun „${account?.name ?? accountId}” ispod nule.`,
@@ -225,12 +303,38 @@ export async function saveTransaction(transaction: LedgerTransaction): Promise<v
   });
 }
 
+const removeDebtPayment = async (audit: SyncMutationAudit, payment: DebtPayment): Promise<void> => {
+  await db.debtPayments.delete(payment.id);
+  await audit.delete('debt-payment', payment);
+  const debt = await db.debts.get(payment.debtId);
+  if (!debt) return;
+  const remainingPayments = await db.debtPayments.where('debtId').equals(debt.id).toArray();
+  const { remaining } = calculateDebtProgress(debt, remainingPayments);
+  const updatedDebt = { ...debt, status: remaining === 0 ? ('paid' as const) : ('open' as const) };
+  await db.debts.put(updatedDebt);
+  await audit.upsert('debt', debt, updatedDebt);
+};
+
+/** Correct a mistaken external payment; it never moved money, so no balance changes. */
+export async function deleteExternalDebtPayment(paymentId: string): Promise<void> {
+  await auditedFinanceTransaction([db.debtPayments, db.debts], async (audit) => {
+    const payment = await db.debtPayments.get(paymentId);
+    if (!payment) return;
+    if (payment.source !== 'external' || payment.transactionId) {
+      throw new Error('Ova uplata ima povezani trošak. Obrišite taj trošak u transakcijama.');
+    }
+    await removeDebtPayment(audit, payment);
+  });
+}
+
 export async function deleteTransaction(transactionId: string): Promise<void> {
   await auditedFinanceTransaction(
     [db.accounts, db.transactions, db.plannedEvents, db.goals, db.debtPayments, db.debts],
     async (audit) => {
       const transaction = await db.transactions.get(transactionId);
       if (!transaction) return;
+      const accounts = await db.accounts.toArray();
+      const before = calculateAccountBalances(accounts, await db.transactions.toArray());
       if (transaction.occurrenceKey?.startsWith('commitment-funding:')) {
         const paymentKey = transaction.occurrenceKey.slice('commitment-funding:'.length);
         if (await db.transactions.where('occurrenceKey').equals(paymentKey).first()) {
@@ -289,29 +393,14 @@ export async function deleteTransaction(transactionId: string): Promise<void> {
       if (transaction.debtPaymentId) {
         const payment = await db.debtPayments.get(transaction.debtPaymentId);
         if (payment?.transactionId === transaction.id) {
-          await db.debtPayments.delete(payment.id);
-          await audit.delete('debt-payment', payment);
-          const debt = await db.debts.get(payment.debtId);
-          if (debt) {
-            const remainingPayments = await db.debtPayments
-              .where('debtId')
-              .equals(payment.debtId)
-              .toArray();
-            const remaining = calculateDebtProgress(debt, remainingPayments).remaining;
-            const updatedDebt = {
-              ...debt,
-              status: remaining === 0 ? ('paid' as const) : ('open' as const),
-            };
-            await db.debts.put(updatedDebt);
-            await audit.upsert('debt', debt, updatedDebt);
-          }
+          await removeDebtPayment(audit, payment);
         }
       }
       await db.transactions.delete(transactionId);
       await audit.delete('transaction', transaction);
-      const accounts = await db.accounts.toArray();
-      const balances = calculateAccountBalances(accounts, await db.transactions.toArray());
-      if (accounts.some((account) => (balances[account.id] ?? 0) < 0)) {
+      const after = calculateAccountBalances(accounts, await db.transactions.toArray());
+      // Synced devices can already share a negative balance; only a worse one is refused.
+      if (accounts.some(({ id }) => after[id] < 0 && after[id] < before[id])) {
         throw new Error(
           'Brisanje bi spustilo stanje računa ispod nule. Prvo ispravite povezano trošenje.',
         );
@@ -366,7 +455,11 @@ const requireCommitmentOccurrence = async (key: string) => {
   }
   const commitment = await db.commitments.get(commitmentId);
   if (!commitment) throw new Error('Fiksna obaveza ne postoji.');
-  const occurrence = getCommitmentOccurrences(commitment, dueDate.slice(0, 7)).find(
+  const payments = await db.transactions
+    .where('occurrenceKey')
+    .startsWith(`${commitmentId}:`)
+    .toArray();
+  const occurrence = getCommitmentOccurrences(commitment, dueDate.slice(0, 7), payments).find(
     (value) => value.key === key,
   );
   if (!occurrence) throw new Error('Obaveza nije planirana za izabrani termin.');
@@ -402,11 +495,7 @@ export async function markCommitmentPaid(input: {
       const paymentAccount = await requireAccount(accountId);
       if (paymentAccount.archived) throw new Error('Izaberite aktivan račun za plaćanje.');
       await requireCategory(commitment.categoryId, 'expense');
-      const existing = await db.transactions
-        .where('occurrenceKey')
-        .equals(input.occurrenceKey)
-        .first();
-      if (existing) return existing.id;
+      if (commitment.paidTransactionId) return commitment.paidTransactionId;
       const amount = input.actualAmount ?? commitment.amount;
       const date = input.paymentDate ?? input.date;
       const transaction: LedgerTransaction = {
@@ -422,7 +511,7 @@ export async function markCommitmentPaid(input: {
         notes: input.notes?.trim() || undefined,
         createdAt: nowIso(),
       };
-      transactionSchema.parse(transaction);
+      parseReadable(transactionSchema, transaction);
       if (input.fundingAccountId) {
         const source = await requireAccount(input.fundingAccountId);
         if (
@@ -446,7 +535,7 @@ export async function markCommitmentPaid(input: {
           occurrenceKey: commitmentFundingKey(input.occurrenceKey),
           createdAt: nowIso(),
         };
-        transactionSchema.parse(funding);
+        parseReadable(transactionSchema, funding);
         await db.transactions.add(funding);
         await audit.upsert('transaction', null, funding);
       }
@@ -465,7 +554,7 @@ export async function linkTransactionToCommitment(input: {
 }): Promise<string> {
   return auditedFinanceTransaction([db.commitments, db.transactions], async (audit) => {
     const occurrence = await requireCommitmentOccurrence(input.occurrenceKey);
-    if (await db.transactions.where('occurrenceKey').equals(occurrence.key).first()) {
+    if (occurrence.paidTransactionId) {
       throw new Error('Ovaj termin obaveze je već plaćen.');
     }
     const transaction = await db.transactions.get(input.transactionId);
@@ -480,7 +569,7 @@ export async function linkTransactionToCommitment(input: {
       source: 'commitment' as const,
       occurrenceKey: occurrence.key,
     };
-    transactionSchema.parse(updated);
+    parseReadable(transactionSchema, updated);
     await db.transactions.put(updated);
     await audit.upsert('transaction', transaction, updated);
     return transaction.id;
@@ -535,7 +624,7 @@ export async function withdrawFromGoal(input: {
       source: 'manual',
       createdAt: nowIso(),
     };
-    transactionSchema.parse(transaction);
+    parseReadable(transactionSchema, transaction);
     await requireAvailableFunds(
       source.id,
       input.amount,
@@ -570,12 +659,17 @@ export async function markPlannedIncomeReceived(input: {
       const accountId = input.accountId ?? plannedIncome.accountId;
       await requireAccount(accountId);
       await requireCategory(plannedIncome.categoryId, 'income');
-      const occurrence = getPlannedIncomeOccurrences(plannedIncome, input.month).find(
+      const receipts = await db.transactions
+        .where('plannedIncomeId')
+        .equals(plannedIncome.id)
+        .toArray();
+      const occurrence = getPlannedIncomeOccurrences(plannedIncome, input.month, receipts).find(
         (value) => value.key === input.occurrenceKey,
       );
       if (!occurrence) {
         throw new Error('Ovaj prihod nije planiran za izabrani mesec.');
       }
+      if (occurrence.receivedTransactionId) return occurrence.receivedTransactionId;
       const amount = input.amount ?? occurrence.amount;
       const transaction: LedgerTransaction = {
         id: createId('tx'),
@@ -591,7 +685,7 @@ export async function markPlannedIncomeReceived(input: {
         plannedIncomeId: plannedIncome.id,
         createdAt: nowIso(),
       };
-      transactionSchema.parse(transaction);
+      parseReadable(transactionSchema, transaction);
       try {
         await db.transactions.add(transaction);
         await audit.upsert('transaction', null, transaction);
@@ -615,13 +709,35 @@ export async function markPlannedEventPaid(input: {
   paymentAccountId?: string;
   topUpFromAccountId?: string;
 }): Promise<string> {
-  return auditedFinanceTransaction(
+  const outcome = await auditedFinanceTransaction(
     [db.plannedEvents, db.goals, db.accounts, db.categories, db.transactions],
-    async (audit) => {
+    async (audit): Promise<{ id: string; conflict?: string }> => {
       const event = await db.plannedEvents.get(input.eventId);
       if (!event) throw new Error('Planirani događaj ne postoji.');
-      if (event.paidTransactionId) return event.paidTransactionId;
+      const amount = input.actualAmount ?? event.plannedAmount;
+      const date = input.date ?? event.date;
+      const paymentAccountId = input.paymentAccountId ?? event.accountId;
       const existing = await db.transactions.where('plannedEventId').equals(event.id).first();
+      const conflict = async (paid: LedgerTransaction): Promise<string | undefined> => {
+        const funding = await db.transactions
+          .where('occurrenceKey')
+          .equals(eventFundingOccurrenceKey(event.id))
+          .first();
+        const samePayment =
+          paid.amount === amount &&
+          paid.date === date &&
+          paid.accountId === paymentAccountId &&
+          (!funding || funding.accountId === input.topUpFromAccountId);
+        return samePayment
+          ? undefined
+          : `Događaj „${event.title}” je već plaćen: ${formatRsd(paid.amount)}, ${formatDate(paid.date)}. Nova uplata nije sačuvana.`;
+      };
+      if (event.paidTransactionId) {
+        if (existing?.id !== event.paidTransactionId) {
+          throw new Error('Plaćeni događaj nema ispravnu povezanu transakciju.');
+        }
+        return { id: existing.id, conflict: await conflict(existing) };
+      }
       if (existing) {
         const updatedEvent = { ...event, paidTransactionId: existing.id };
         await db.plannedEvents.put(updatedEvent);
@@ -636,12 +752,13 @@ export async function markPlannedEventPaid(input: {
           await db.goals.put(updatedGoal);
           await audit.upsert('goal', linkedGoal, updatedGoal);
         }
-        return existing.id;
+        return { id: existing.id, conflict: await conflict(existing) };
       }
-      if (event.plannedAmount <= 0) throw new Error('Unesite iznos događaja pre plaćanja.');
-      const amount = input.actualAmount ?? event.plannedAmount;
-      const paymentAccountId = input.paymentAccountId ?? event.accountId;
+      if (!Number.isSafeInteger(amount) || amount <= 0) {
+        throw new Error('Unesite iznos plaćanja kao ceo broj dinara veći od nule.');
+      }
       const paymentAccount = await requireAccount(paymentAccountId);
+      if (paymentAccount.archived) throw new Error('Izaberite aktivan račun za plaćanje.');
       await requireCategory(event.categoryId, 'expense');
       const [accounts, transactions] = await Promise.all([
         db.accounts.toArray(),
@@ -660,6 +777,7 @@ export async function markPlannedEventPaid(input: {
           );
         }
         const sourceAccount = await requireAccount(input.topUpFromAccountId);
+        if (sourceAccount.archived) throw new Error('Izaberite aktivan račun za dopunu.');
         if (sourceAccount.protected || sourceAccount.id === paymentAccount.id) {
           throw new Error('Dopuna mora doći sa drugog raspoloživog računa.');
         }
@@ -680,14 +798,14 @@ export async function markPlannedEventPaid(input: {
           amount: shortfall,
           accountId: sourceAccount.id,
           toAccountId: paymentAccount.id,
-          date: input.date ?? event.date,
+          date,
           description: `Dopuna za događaj — ${event.title}`,
           notes: `Automatska dopuna zaštićenog računa „${paymentAccount.name}”.`,
           source: 'manual',
           occurrenceKey: eventFundingOccurrenceKey(event.id),
           createdAt: nowIso(),
         };
-        transactionSchema.parse(fundingTransfer);
+        parseReadable(transactionSchema, fundingTransfer);
         await db.transactions.add(fundingTransfer);
         await audit.upsert('transaction', null, fundingTransfer);
       }
@@ -698,14 +816,14 @@ export async function markPlannedEventPaid(input: {
         amount,
         accountId: paymentAccount.id,
         categoryId: event.categoryId,
-        date: input.date ?? event.date,
+        date,
         description: event.title,
         notes: event.notes,
         source: 'planned-event',
         plannedEventId: event.id,
         createdAt: nowIso(),
       };
-      transactionSchema.parse(transaction);
+      parseReadable(transactionSchema, transaction);
       await db.transactions.add(transaction);
       await audit.upsert('transaction', null, transaction);
       const updatedEvent = {
@@ -725,9 +843,12 @@ export async function markPlannedEventPaid(input: {
         await db.goals.put(updatedGoal);
         await audit.upsert('goal', linkedGoal, updatedGoal);
       }
-      return transaction.id;
+      return { id: transaction.id };
     },
   );
+  // Thrown after the commit so that a repaired event link is kept.
+  if (outcome.conflict) throw new Error(outcome.conflict);
+  return outcome.id;
 }
 
 export async function contributeToGoal(input: {
@@ -777,7 +898,7 @@ export async function contributeToGoal(input: {
       goalId: goal.id,
       createdAt: nowIso(),
     };
-    transactionSchema.parse(transaction);
+    parseReadable(transactionSchema, transaction);
     await db.transactions.add(transaction);
     await audit.upsert('transaction', null, transaction);
     return transaction.id;
@@ -830,7 +951,7 @@ export async function recordDebtPayment(input: {
           debtPaymentId: paymentId,
           createdAt: nowIso(),
         };
-        transactionSchema.parse(transaction);
+        parseReadable(transactionSchema, transaction);
         await db.transactions.add(transaction);
         await audit.upsert('transaction', null, transaction);
       }
@@ -844,7 +965,7 @@ export async function recordDebtPayment(input: {
         notes: input.notes,
         createdAt: nowIso(),
       };
-      debtPaymentSchema.parse(payment);
+      parseReadable(debtPaymentSchema, payment);
       await db.debtPayments.add(payment);
       await audit.upsert('debt-payment', null, payment);
       if (input.amount === remaining) {
@@ -858,20 +979,33 @@ export async function recordDebtPayment(input: {
 }
 
 export async function saveCommitment(value: FixedCommitment): Promise<void> {
-  commitmentSchema.parse(value);
-  await requireAccount(value.accountId);
-  await requireCategory(value.categoryId, 'expense');
-  await auditedFinanceTransaction([db.commitments], async (audit) => {
-    const previous = await db.commitments.get(value.id);
-    await db.commitments.put(value);
-    await audit.upsert('commitment', previous, value);
-  });
+  parseReadable(commitmentSchema, value);
+  await auditedFinanceTransaction(
+    [db.commitments, db.accounts, db.categories, db.transactions],
+    async (audit) => {
+      const account = await requireAccount(value.accountId);
+      await requireCategory(value.categoryId, 'expense');
+      const previous = await db.commitments.get(value.id);
+      const payments = await db.transactions
+        .where('occurrenceKey')
+        .startsWith(`${value.id}:`)
+        .toArray();
+      if (previous) assertCommitmentKeepsHistory(previous, value, payments);
+      assertPlanAccountActive(
+        account,
+        previous && commitmentAccountUse(previous, payments),
+        commitmentAccountUse(value, payments),
+      );
+      await db.commitments.put(value);
+      await audit.upsert('commitment', previous, value);
+    },
+  );
 }
 
 export async function saveVariableBudget(value: VariableBudget): Promise<void> {
-  variableBudgetSchema.parse(value);
-  await requireCategory(value.categoryId, 'expense');
-  await auditedFinanceTransaction([db.variableBudgets], async (audit) => {
+  parseReadable(variableBudgetSchema, value);
+  await auditedFinanceTransaction([db.variableBudgets, db.categories], async (audit) => {
+    await requireCategory(value.categoryId, 'expense');
     const previous = await db.variableBudgets.get(value.id);
     await db.variableBudgets.put(value);
     await audit.upsert('variable-budget', previous, value);
@@ -879,99 +1013,108 @@ export async function saveVariableBudget(value: VariableBudget): Promise<void> {
 }
 
 export async function saveGoal(value: SavingsGoal): Promise<void> {
-  goalSchema.parse(value);
-  const duplicate = await db.goals.where('linkedAccountId').equals(value.linkedAccountId).first();
-  if (duplicate && duplicate.id !== value.id) {
-    throw new Error('Jedan namenski štedni račun može biti povezan samo sa jednim ciljem.');
-  }
-  const account = await requireAccount(value.linkedAccountId);
-  if (!account.protected) throw new Error('Namenski račun cilja mora biti zaštićen.');
-  if (value.usedAt) {
-    const hasCompletion = (
-      await db.plannedEvents.where('linkedGoalId').equals(value.id).toArray()
-    ).some((event) => Boolean(event.paidTransactionId) && isGoalCompletionEvent(value, event));
-    if (!hasCompletion) {
-      throw new Error('Iskorišćeni namenski cilj mora imati plaćen povezani događaj.');
-    }
-  }
-  await auditedFinanceTransaction([db.goals, db.transactions], async (audit) => {
-    const previous = await db.goals.get(value.id);
-    if (
-      previous &&
-      previous.linkedAccountId !== value.linkedAccountId &&
-      (await db.transactions
-        .filter(
-          (item) =>
-            item.accountId === previous.linkedAccountId ||
-            item.toAccountId === previous.linkedAccountId,
-        )
-        .count())
-    ) {
-      throw new Error(
-        'Cilj sa istorijom zadržava svoj štedni račun. Dodajte novi cilj za drugi račun.',
-      );
-    }
-    await db.goals.put(value);
-    await audit.upsert('goal', previous, value);
-  });
+  parseReadable(goalSchema, value);
+  await auditedFinanceTransaction(
+    [db.goals, db.accounts, db.plannedEvents, db.transactions],
+    async (audit) => {
+      const previous = await db.goals.get(value.id);
+      // Only paying or reopening the linked event changes usedAt; a reserve has none.
+      if (previous && value.goalType === 'sinking' && previous.usedAt !== value.usedAt) {
+        throw new Error(
+          'Status cilja je u međuvremenu promenjen, pa izmena nije sačuvana. Zatvorite obrazac i pogledajte novo stanje.',
+        );
+      }
+      const duplicate = await db.goals
+        .where('linkedAccountId')
+        .equals(value.linkedAccountId)
+        .filter((goal) => goal.id !== value.id)
+        .first();
+      if (duplicate) {
+        throw new Error('Jedan namenski štedni račun može biti povezan samo sa jednim ciljem.');
+      }
+      const account = await requireAccount(value.linkedAccountId);
+      if (!account.protected) throw new Error('Namenski račun cilja mora biti zaštićen.');
+      if (value.usedAt) {
+        const hasCompletion = (
+          await db.plannedEvents.where('linkedGoalId').equals(value.id).toArray()
+        ).some((event) => Boolean(event.paidTransactionId) && isGoalCompletionEvent(value, event));
+        if (!hasCompletion) {
+          throw new Error('Iskorišćeni namenski cilj mora imati plaćen povezani događaj.');
+        }
+      }
+      if (previous) assertGoalKeepsAccount(previous, value, await db.transactions.toArray());
+      assertPlanAccountActive(account, previous && goalAccountUse(previous), goalAccountUse(value));
+      await db.goals.put(value);
+      await audit.upsert('goal', previous, value);
+    },
+  );
 }
 
 export async function saveDebt(value: Debt): Promise<void> {
-  debtSchema.parse(value);
-  const payments = await db.debtPayments.where('debtId').equals(value.id).toArray();
-  const paid = payments.reduce((sum, payment) => sum + payment.amount, 0);
-  if (paid > value.originalAmount) {
-    throw new Error('Originalni iznos ne može biti manji od evidentiranih uplata.');
-  }
-  if (
-    (paid === value.originalAmount && value.status !== 'paid') ||
-    (paid < value.originalAmount && value.status !== 'open')
-  ) {
-    throw new Error('Status duga nije usklađen sa evidentiranim uplatama.');
-  }
-  await auditedFinanceTransaction([db.debts], async (audit) => {
+  parseReadable(debtSchema, value);
+  await auditedFinanceTransaction([db.debts, db.debtPayments], async (audit) => {
     const previous = await db.debts.get(value.id);
+    const payments = await db.debtPayments.where('debtId').equals(value.id).toArray();
+    const paid = payments.reduce((sum, payment) => sum + payment.amount, 0);
+    if (paid > value.originalAmount) {
+      throw new Error('Originalni iznos ne može biti manji od evidentiranih uplata.');
+    }
+    if (value.status !== (paid === value.originalAmount ? 'paid' : 'open')) {
+      throw new Error(
+        previous && previous.status !== value.status
+          ? 'Uplate ovog duga su u međuvremenu promenjene, pa izmena nije sačuvana. Zatvorite obrazac i pogledajte novo stanje.'
+          : 'Status duga nije usklađen sa evidentiranim uplatama.',
+      );
+    }
     await db.debts.put(value);
     await audit.upsert('debt', previous, value);
   });
 }
 
 export async function savePlannedEvent(value: PlannedEvent): Promise<void> {
-  plannedEventSchema.parse(value);
-  const current = await db.plannedEvents.get(value.id);
-  if (
-    current?.paidTransactionId &&
-    (current.accountId !== value.accountId || current.linkedGoalId !== value.linkedGoalId)
-  ) {
-    throw new Error('Prvo obrišite povezanu transakciju pre promene izvora događaja.');
-  }
-  await requireAccount(value.accountId);
-  await requireCategory(value.categoryId, 'expense');
-  if (value.linkedGoalId && !(await db.goals.get(value.linkedGoalId))) {
-    throw new Error('Povezani cilj ne postoji.');
-  }
-  if (value.paidTransactionId) {
-    const transaction = await db.transactions.get(value.paidTransactionId);
-    if (
-      !transaction ||
-      transaction.plannedEventId !== value.id ||
-      transaction.source !== 'planned-event' ||
-      transaction.type !== 'expense'
-    ) {
-      throw new Error('Plaćeni događaj nema ispravnu povezanu transakciju.');
-    }
-  }
-  await auditedFinanceTransaction([db.plannedEvents], async (audit) => {
-    await db.plannedEvents.put(value);
-    await audit.upsert('planned-event', current, value);
-  });
+  parseReadable(plannedEventSchema, value);
+  await auditedFinanceTransaction(
+    [db.plannedEvents, db.accounts, db.categories, db.goals, db.transactions],
+    async (audit) => {
+      const current = await db.plannedEvents.get(value.id);
+      if (current?.paidTransactionId) {
+        if (current.paidTransactionId !== value.paidTransactionId) {
+          throw new Error(
+            'Događaj je u međuvremenu plaćen, pa izmena nije sačuvana. Zatvorite obrazac i pogledajte novo stanje.',
+          );
+        }
+        if (current.accountId !== value.accountId || current.linkedGoalId !== value.linkedGoalId) {
+          throw new Error('Prvo obrišite povezanu transakciju pre promene izvora događaja.');
+        }
+      }
+      const account = await requireAccount(value.accountId);
+      await requireCategory(value.categoryId, 'expense');
+      if (value.linkedGoalId && !(await db.goals.get(value.linkedGoalId))) {
+        throw new Error('Povezani cilj ne postoji.');
+      }
+      if (value.paidTransactionId) {
+        const transaction = await db.transactions.get(value.paidTransactionId);
+        if (
+          !transaction ||
+          transaction.plannedEventId !== value.id ||
+          transaction.source !== 'planned-event' ||
+          transaction.type !== 'expense'
+        ) {
+          throw new Error('Plaćeni događaj nema ispravnu povezanu transakciju.');
+        }
+      }
+      assertPlanAccountActive(account, current && eventAccountUse(current), eventAccountUse(value));
+      await db.plannedEvents.put(value);
+      await audit.upsert('planned-event', current, value);
+    },
+  );
 }
 
 export async function savePreset(value: QuickAddPreset): Promise<void> {
-  presetSchema.parse(value);
-  if (value.defaultAccountId) await requireAccount(value.defaultAccountId);
-  if (value.categoryId) await requireCategory(value.categoryId, value.type);
-  await auditedFinanceTransaction([db.presets], async (audit) => {
+  parseReadable(presetSchema, value);
+  await auditedFinanceTransaction([db.presets, db.accounts, db.categories], async (audit) => {
+    if (value.defaultAccountId) await requireAccount(value.defaultAccountId);
+    if (value.categoryId) await requireCategory(value.categoryId, value.type);
     const previous = await db.presets.get(value.id);
     await db.presets.put(value);
     await audit.upsert('quick-add-preset', previous, value);
@@ -979,24 +1122,36 @@ export async function savePreset(value: QuickAddPreset): Promise<void> {
 }
 
 export async function savePlannedIncome(value: PlannedIncome): Promise<void> {
-  plannedIncomeSchema.parse(value);
-  await requireAccount(value.accountId);
-  await requireCategory(value.categoryId, 'income');
-  await auditedFinanceTransaction([db.plannedIncomes], async (audit) => {
-    if (value.isPrimarySalary) {
-      const duplicate = await db.plannedIncomes
-        .filter((plannedIncome) => plannedIncome.isPrimarySalary && plannedIncome.id !== value.id)
-        .first();
-      if (duplicate) throw new Error('Može postojati samo jedan primarni plan plate.');
-    }
-    const previous = await db.plannedIncomes.get(value.id);
-    await db.plannedIncomes.put(value);
-    await audit.upsert('planned-income', previous, value);
-  });
+  parseReadable(plannedIncomeSchema, value);
+  await auditedFinanceTransaction(
+    [db.plannedIncomes, db.accounts, db.categories, db.transactions],
+    async (audit) => {
+      const account = await requireAccount(value.accountId);
+      await requireCategory(value.categoryId, 'income');
+      if (value.isPrimarySalary) {
+        const duplicate = await db.plannedIncomes
+          .filter((plannedIncome) => plannedIncome.isPrimarySalary && plannedIncome.id !== value.id)
+          .first();
+        if (duplicate) throw new Error('Može postojati samo jedan primarni plan plate.');
+      }
+      const previous = await db.plannedIncomes.get(value.id);
+      if (previous) {
+        const receipts = await db.transactions.where('plannedIncomeId').equals(value.id).toArray();
+        assertPlannedIncomeKeepsHistory(previous, value, receipts);
+      }
+      assertPlanAccountActive(
+        account,
+        previous && plannedIncomeAccountUse(previous, currentMonthKey()),
+        plannedIncomeAccountUse(value, currentMonthKey()),
+      );
+      await db.plannedIncomes.put(value);
+      await audit.upsert('planned-income', previous, value);
+    },
+  );
 }
 
 export async function saveSalaryScenario(value: SalaryScenario): Promise<void> {
-  salaryScenarioSchema.parse(value);
+  parseReadable(salaryScenarioSchema, value);
   await auditedFinanceTransaction([db.salaryScenarios], async (audit) => {
     const previous = await db.salaryScenarios.get(value.id);
     await db.salaryScenarios.put(value);
@@ -1032,11 +1187,10 @@ export async function deleteGoal(goalId: string): Promise<'deleted' | 'archived'
 }
 
 export async function deleteDebt(debtId: string): Promise<void> {
-  const count = await db.debtPayments.where('debtId').equals(debtId).count();
-  if (count > 0) {
-    throw new Error('Dug sa istorijom uplata ne može biti obrisan.');
-  }
-  await auditedFinanceTransaction([db.debts], async (audit) => {
+  await auditedFinanceTransaction([db.debts, db.debtPayments], async (audit) => {
+    if (await db.debtPayments.where('debtId').equals(debtId).count()) {
+      throw new Error('Dug sa istorijom uplata ne može biti obrisan.');
+    }
     const previous = await db.debts.get(debtId);
     await db.debts.delete(debtId);
     await audit.delete('debt', previous);
@@ -1044,36 +1198,30 @@ export async function deleteDebt(debtId: string): Promise<void> {
 }
 
 export async function deletePlannedEvent(eventId: string): Promise<void> {
-  const event = await db.plannedEvents.get(eventId);
-  if (event?.paidTransactionId) {
-    throw new Error('Prvo obrišite povezanu transakciju.');
-  }
   await auditedFinanceTransaction([db.plannedEvents], async (audit) => {
+    const event = await db.plannedEvents.get(eventId);
+    if (event?.paidTransactionId) {
+      throw new Error('Prvo obrišite povezanu transakciju.');
+    }
     await db.plannedEvents.delete(eventId);
     await audit.delete('planned-event', event);
   });
 }
 
 export async function deleteCommitment(commitmentId: string): Promise<void> {
-  const hasHistory = await db.transactions
-    .filter(
-      (transaction) =>
-        transaction.source === 'commitment' &&
-        Boolean(transaction.occurrenceKey?.startsWith(`${commitmentId}:`)),
-    )
-    .count();
-  if (hasHistory) {
-    await auditedFinanceTransaction([db.commitments], async (audit) => {
-      const previous = await db.commitments.get(commitmentId);
-      if (!previous) return;
+  await auditedFinanceTransaction([db.commitments, db.transactions], async (audit) => {
+    const previous = await db.commitments.get(commitmentId);
+    if (!previous) return;
+    const hasHistory = await db.transactions
+      .where('occurrenceKey')
+      .startsWith(`${commitmentId}:`)
+      .count();
+    if (hasHistory) {
       const updated = { ...previous, active: false };
       await db.commitments.put(updated);
       await audit.upsert('commitment', previous, updated);
-    });
-    return;
-  }
-  await auditedFinanceTransaction([db.commitments], async (audit) => {
-    const previous = await db.commitments.get(commitmentId);
+      return;
+    }
     await db.commitments.delete(commitmentId);
     await audit.delete('commitment', previous);
   });
@@ -1096,19 +1244,15 @@ export async function deletePreset(presetId: string): Promise<void> {
 }
 
 export async function deletePlannedIncome(plannedIncomeId: string): Promise<void> {
-  const hasHistory = await db.transactions.where('plannedIncomeId').equals(plannedIncomeId).count();
-  if (hasHistory) {
-    await auditedFinanceTransaction([db.plannedIncomes], async (audit) => {
-      const previous = await db.plannedIncomes.get(plannedIncomeId);
-      if (!previous) return;
+  await auditedFinanceTransaction([db.plannedIncomes, db.transactions], async (audit) => {
+    const previous = await db.plannedIncomes.get(plannedIncomeId);
+    if (!previous) return;
+    if (await db.transactions.where('plannedIncomeId').equals(plannedIncomeId).count()) {
       const updated = { ...previous, active: false };
       await db.plannedIncomes.put(updated);
       await audit.upsert('planned-income', previous, updated);
-    });
-    return;
-  }
-  await auditedFinanceTransaction([db.plannedIncomes], async (audit) => {
-    const previous = await db.plannedIncomes.get(plannedIncomeId);
+      return;
+    }
     await db.plannedIncomes.delete(plannedIncomeId);
     await audit.delete('planned-income', previous);
   });

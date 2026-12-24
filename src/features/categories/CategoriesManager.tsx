@@ -21,18 +21,36 @@ const newCategory = (): Category => ({
   archived: false,
 });
 
+const isCategoryUsed = (snapshot: FinanceSnapshot, categoryId: string): boolean =>
+  [
+    snapshot.transactions,
+    snapshot.commitments,
+    snapshot.variableBudgets,
+    snapshot.plannedEvents,
+    snapshot.plannedIncomes,
+    snapshot.presets,
+  ].some((values) => values.some((value) => value.categoryId === categoryId));
+
 export const CategoriesManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const { success } = useToast();
   const [editing, setEditing] = useState<Category | null>(null);
   const [deleting, setDeleting] = useState<Category | null>(null);
   const [error, setError] = useState('');
+  const kindLocked = editing ? isCategoryUsed(snapshot, editing.id) : false;
 
   return (
     <SettingsLayout
       title="Kategorije"
       description="Kategorije povezuju transakcije, budžete, obaveze i događaje."
       action={
-        <Button size="icon" onClick={() => setEditing(newCategory())} aria-label="Nova kategorija">
+        <Button
+          size="icon"
+          onClick={() => {
+            setEditing(newCategory());
+            setError('');
+          }}
+          aria-label="Nova kategorija"
+        >
           <Plus />
         </Button>
       }
@@ -111,8 +129,16 @@ export const CategoriesManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =
                 />
               </Field>
             </div>
-            <Field label="Tip">
+            <Field
+              label="Tip"
+              hint={
+                kindLocked
+                  ? 'Tip se ne može promeniti jer se kategorija već koristi. Dodajte novu kategoriju drugog tipa.'
+                  : undefined
+              }
+            >
               <Select
+                disabled={kindLocked}
                 value={editing.kind}
                 onChange={(event) =>
                   setEditing({ ...editing, kind: event.target.value as Category['kind'] })

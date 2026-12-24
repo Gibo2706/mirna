@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
 import { addMonths, format, parseISO } from 'date-fns';
 import { CircleDollarSign, Edit3, Plus, Trash2 } from 'lucide-react';
-import type { Debt, FinanceSnapshot } from '@/domain/types';
+import type { Debt, DebtPayment, FinanceSnapshot } from '@/domain/types';
 import { calculateDebtProgress, getDebtStateAtMonth } from '@/domain/calculations';
-import { deleteDebt, recordDebtPayment, saveDebt } from '@/db/commands';
+import { deleteDebt, deleteExternalDebtPayment, recordDebtPayment, saveDebt } from '@/db/commands';
 import { createId } from '@/lib/id';
-import { currentMonthKey, formatMonth, todayIso } from '@/lib/dates';
+import { currentMonthKey, formatDate, formatMonth, todayIso } from '@/lib/dates';
 import { formatRsd, parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -35,6 +35,7 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const [editing, setEditing] = useState<Debt | null>(null);
   const [repaying, setRepaying] = useState<Debt | null>(null);
   const [deleting, setDeleting] = useState<Debt | null>(null);
+  const [deletingPayment, setDeletingPayment] = useState<DebtPayment | null>(null);
   const [amount, setAmount] = useState(0);
   const [accountId, setAccountId] = useState(snapshot.settingsRecord.defaultAccountId ?? '');
   const [date, setDate] = useState(todayIso());
@@ -47,6 +48,9 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     snapshot.categories.find((category) => category.id === 'cat_debt')?.id ??
     snapshot.categories.find((category) => category.kind === 'expense')?.id ??
     '';
+  const externalPayments = snapshot.debtPayments
+    .filter((payment) => payment.debtId === editing?.id && payment.source === 'external')
+    .sort((left, right) => right.date.localeCompare(left.date));
   const paymentMonths = Array.from({ length: 6 }, (_, offset) =>
     format(addMonths(parseISO(`${currentMonthKey()}-01`), offset), 'yyyy-MM'),
   );
@@ -56,7 +60,14 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       title="Dugovi"
       description="Lična uplata zajedno čuva stvarni trošak i povezanu istoriju otplate."
       action={
-        <Button size="icon" onClick={() => setEditing(newDebt())} aria-label="Novi dug">
+        <Button
+          size="icon"
+          onClick={() => {
+            setEditing(newDebt());
+            setError('');
+          }}
+          aria-label="Novi dug"
+        >
           <Plus />
         </Button>
       }
@@ -93,7 +104,10 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   <Button
                     size="icon"
                     variant="ghost"
-                    onClick={() => setEditing(debt)}
+                    onClick={() => {
+                      setEditing(debt);
+                      setError('');
+                    }}
                     aria-label={`Izmeni dug prema ${debt.creditor}`}
                   >
                     <Edit3 size={17} />
@@ -264,6 +278,51 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 onChange={(event) => setEditing({ ...editing, notes: event.target.value })}
               />
             </Field>
+            {externalPayments.length ? (
+              <section aria-labelledby="external-payments-title">
+                <h3 id="external-payments-title" className="font-bold">
+                  Uplate drugih osoba
+                </h3>
+                <p className="mt-1 text-xs text-muted">
+                  Pogrešno unetu uplatu možete obrisati. Vaši računi se ne menjaju.
+                </p>
+                <ul className="mt-2 divide-y border-y">
+                  {externalPayments.map((payment) => (
+                    <li
+                      key={payment.id}
+                      className="flex flex-wrap items-center justify-between gap-x-3 py-2"
+                    >
+                      <span className="min-w-0">
+                        <span className="money block font-semibold">
+                          {formatRsd(payment.amount)}
+                        </span>
+                        <span className="block break-words text-xs text-muted">
+                          {formatDate(payment.date)}
+                          {payment.notes ? ` · ${payment.notes}` : ''}
+                        </span>
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="text-danger"
+                        aria-label={`Obriši uplatu od ${formatRsd(payment.amount)}, ${formatDate(payment.date)}`}
+                        onClick={() => {
+                          setDeletingPayment(payment);
+                          setEditing(null);
+                        }}
+                      >
+                        <Trash2 size={17} /> Obriši uplatu
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+            {error ? (
+              <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">
+                {error}
+              </p>
+            ) : null}
             <Button
               type="submit"
               size="lg"
@@ -420,6 +479,21 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
           }
           setDeleting(null);
           success('Dug je obrisan.');
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(deletingPayment)}
+        onOpenChange={(open) => !open && setDeletingPayment(null)}
+        title={`Obrisati uplatu od ${formatRsd(deletingPayment?.amount ?? 0)}?`}
+        description={`Dug prema „${
+          snapshot.debts.find((debt) => debt.id === deletingPayment?.debtId)?.creditor ?? ''
+        }” povećaće se za taj iznos. Stanja vaših računa ostaju ista.`}
+        danger
+        confirmLabel="Obriši uplatu"
+        onConfirm={async () => {
+          if (!deletingPayment) return;
+          await deleteExternalDebtPayment(deletingPayment.id);
+          success('Uplata je obrisana.');
         }}
       />
     </SettingsLayout>
