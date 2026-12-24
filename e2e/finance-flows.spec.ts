@@ -848,7 +848,7 @@ test('protected event top-up is atomic, idempotent, and preserves historical goa
   await page.getByRole('button', { name: 'Označi kao plaćeno' }).click();
   await expect(page.getByLabel('Datum plaćanja')).toHaveValue('2032-10-21');
   await page.getByLabel('Datum plaćanja').fill('2032-10-20');
-  await expect(page.getByText(/Na računu Štednja — preseljenje imaš 240.000 RSD/)).toBeVisible();
+  await expect(page.getByText(/Na računu Štednja — preseljenje imate 240.000 RSD/)).toBeVisible();
   await expect(page.getByText(/nedostaje 6.000 RSD/)).toBeVisible();
 
   for (const width of [360, 390, 412, 430]) {
