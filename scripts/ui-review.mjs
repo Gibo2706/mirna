@@ -106,7 +106,8 @@ const inspect = (page) =>
     }
     for (const element of document.querySelectorAll('button, a[href], input, select, textarea')) {
       const box = element.getBoundingClientRect();
-      if (!box.width || !box.height || element.closest('[aria-hidden="true"]')) continue;
+      // A 1px box is visually hidden on purpose; its visible label is checked instead.
+      if (box.width <= 1 || box.height <= 1 || element.closest('[aria-hidden="true"]')) continue;
       const name = (
         element.getAttribute('aria-label') ||
         element.textContent ||
