@@ -199,7 +199,7 @@ ask for screenshots or exports containing finance data or recovery material.
 
 ## Local gate
 
-Use Node 22 only for the current shell and pinned Wrangler `4.120.0`:
+Use Node 22 only for the current shell and pinned Wrangler `4.169.1`:
 
 ```sh
 nvm use 22
@@ -305,7 +305,7 @@ value.
 The `deploy-sync-worker` job in `.github/workflows/ci.yml` runs only for a push
 to `main`, after both `quality` and `e2e` succeed. The `production-sync` GitHub
 Environment serializes releases with `cancel-in-progress: false`. The job uses
-the locked Wrangler 4.120.0 dependency, disables automatic resource
+the locked Wrangler 4.169.1 dependency, disables automatic resource
 provisioning, applies only pending versioned D1 migrations, deploys the existing
 `mirna-sync-staging` Worker with `MIRNA_BUILD_COMMIT=${GITHUB_SHA}`, and then
 runs the read-only staging verifier against that exact SHA and production CORS.
