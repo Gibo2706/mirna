@@ -21,6 +21,7 @@ const privateConfigFile = /(?:^|[/\\])(?:\.env(?:\.[^/\\]+)?|\.dev\.vars(?:\.[^/
 const highRiskNames = [
   /(?:^|\/)SOT\.md$/i,
   /\.(?:bak|backup|key|pem|p12|snapshot|tar|tar\.gz|tgz|zip)$/i,
+  /\.(?:csv|db|har|log|ods|pdf|sqlite3?|xlsx?)$/i,
   /(?:^|\/)finance-backup-[^/]+\.json$/i,
   /(?:^|\/)finance-transactions-[^/]+\.csv$/i,
   /(?:^|\/)mirna-chatgpt-[^/]+\.md$/i,
@@ -69,13 +70,22 @@ const contentRules = [
     pattern: /(?:^|[^A-Za-z0-9])(?:sk|gh[pousr])[-_][A-Za-z0-9_-]{20,}/,
   },
   {
+    label: 'service credential value',
+    pattern:
+      /(?:^|[^A-Za-z0-9])(?:github_pat_[A-Za-z0-9_]{40,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|xox[abprs]-[A-Za-z0-9-]{20,})/,
+  },
+  {
+    label: 'JSON web token',
+    pattern: /eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{20,}/,
+  },
+  {
     label: 'credential embedded in URL',
     pattern: /https?:\/\/[^/\s:@]+:[^/\s@]+@/i,
   },
   {
     label: 'assigned high-entropy secret',
     pattern:
-      /(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password)\s*[:=]\s*["']?[A-Za-z0-9+/_.-]{24,}/i,
+      /(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|password)\s*[:=]\s*["']?(?![A-Za-z0-9+/_.-]*(?:test|example|fake|synthetic|dummy))[A-Za-z0-9+/_.-]{24,}/i,
   },
 ];
 
@@ -138,3 +148,8 @@ export function findContentViolations(file, content) {
 
 export const SYNTHETIC_FIXTURE_MARKER =
   "Synthetic test data. Not based on any real person's financial records.";
+
+const consumerMailbox =
+  /@(?:gmail|googlemail|outlook|hotmail|live|yahoo|icloud|me|proton|protonmail|gmx)\.[a-z.]{2,}$/i;
+
+export const isPersonalEmail = (email) => consumerMailbox.test(email.trim());
