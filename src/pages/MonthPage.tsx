@@ -21,13 +21,15 @@ import { TransactionSummary } from '@/features/transactions/TransactionSummary';
 import { useToast } from '@/components/ToastProvider';
 import { Field, Input, Select, Textarea } from '@/components/ui/Field';
 import { Sheet } from '@/components/ui/Sheet';
+import { CategoryInsightsSection } from '@/features/insights/CategoryInsightsSection';
 import { CommitmentPaymentSheet } from '@/features/commitments/CommitmentPaymentSheet';
 import { EventPaymentSheet } from '@/features/events/EventPaymentSheet';
 import { MoneyValue } from '@/components/ui/MoneyValue';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 
 export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
-  const liveCurrentMonth = currentMonthKey(useCurrentDate());
+  const currentDate = useCurrentDate();
+  const liveCurrentMonth = currentMonthKey(currentDate);
   const [month, setMonth] = useState(liveCurrentMonth);
   const previousCurrentMonth = useRef(liveCurrentMonth);
   const { success } = useToast();
@@ -183,7 +185,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
           <label className="relative flex min-h-11 flex-1 items-center justify-center rounded-lg text-sm font-bold capitalize focus-within:outline-2 focus-within:outline-accent">
             {formatMonth(month)}
             <input
-              className="absolute inset-0 h-full w-full min-w-0 cursor-pointer opacity-0"
+              className="absolute inset-0 h-full w-full min-w-0 cursor-pointer text-base opacity-0"
               type="month"
               value={month}
               onChange={(event) => {
@@ -289,6 +291,17 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_1fr] lg:gap-12">
         <section className="section-stack">
+          {hasPlan || recent.length ? (
+            <CategoryInsightsSection
+              key={month}
+              transactions={snapshot.transactions}
+              categories={snapshot.categories}
+              accounts={accountsById}
+              month={month}
+              today={format(currentDate, 'yyyy-MM-dd')}
+            />
+          ) : null}
+
           <section className="min-w-0">
             <div className="pb-3">
               <p className="text-sm font-semibold text-muted">Planirani prihod</p>
@@ -489,6 +502,9 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
           <section className="min-w-0">
             <div className="mb-4">
               <h2 className="text-lg font-bold">Budžeti po kategorijama</h2>
+              <p className="mt-1 text-sm leading-6 text-muted">
+                Koliko je ostalo od plana. Plaćene obaveze, događaji i dugovi se ovde ne računaju.
+              </p>
             </div>
             <div className="grid gap-5">
               {budgets.map(({ budget, progress }) => (
