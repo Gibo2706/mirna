@@ -9,13 +9,21 @@ import {
   RotateCcw,
   Share2,
   ShieldCheck,
+  Unplug,
   Upload,
   WandSparkles,
 } from 'lucide-react';
 import { Link } from 'react-router';
+import { ZodError } from 'zod';
 import type { FinanceSnapshot } from '@/domain/types';
-import { resetAllFinanceData, updateSettings } from '@/db/commands';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { useOptionalSyncRuntime } from '@/features/sync/runtime/SyncRuntimeProvider';
+import { updateSettings } from '@/db/commands';
+import { disableSyncOnThisDevice } from '@/db/sync/repository';
 import {
+  BackupLimitError,
+  hasSyncVault,
+  resetLocalFinanceData,
   copyText,
   createChatGptMarkdown,
   createTransactionsCsv,
@@ -40,12 +48,14 @@ const ExportRow = ({
   description,
   action,
   actionLabel = 'Izvezi',
+  disabled,
 }: {
   icon: typeof Download;
   title: string;
   description: string;
   action: () => void | Promise<void>;
   actionLabel?: string;
+  disabled?: boolean;
 }) => (
   <div className="flex items-center gap-3 p-4">
     <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-surface-2 text-muted">
@@ -58,6 +68,7 @@ const ExportRow = ({
     <Button
       size="sm"
       variant="secondary"
+      disabled={disabled}
       onClick={() => void action()}
       aria-label={`${actionLabel}: ${title}`}
     >
@@ -68,11 +79,32 @@ const ExportRow = ({
 
 export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const { success } = useToast();
+  const sync = useOptionalSyncRuntime();
+  const connected = useLiveQuery(hasSyncVault, []);
+  // The sync screen cannot disconnect when sync is off in this build or its setup is unreadable.
+  const disconnectHere = !sync || Boolean(sync.loadError);
+  const [exporting, setExporting] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [canShareBackup] = useState(() => {
+    try {
+      return (
+        typeof navigator.share === 'function' &&
+        navigator.canShare?.({
+          files: [new File(['{}'], 'backup.txt', { type: 'text/plain' })],
+        })
+      );
+    } catch {
+      return false;
+    }
+  });
   const inputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [importError, setImportError] = useState('');
   const [confirmImport, setConfirmImport] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  if (connected && confirmReset) setConfirmReset(false);
+  if (connected === false && confirmDisconnect) setConfirmDisconnect(false);
   const [actionError, setActionError] = useState('');
   const [storage, setStorage] = useState<{
     status: 'loading' | 'persistent' | 'best-effort' | 'unsupported';
@@ -104,21 +136,47 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     void refreshStorage();
   }, [refreshStorage]);
 
-  const fullBackup = async () => {
+  const fullBackup = async (share = false) => {
+    if (share ? sharing : exporting) return;
+    // Separate flags: some browsers never report the end of a share.
+    const setBusy = share ? setSharing : setExporting;
+    setBusy(true);
     setActionError('');
     try {
       const backup = await exportFullBackup();
-      downloadText(backup.filename, backup.content, 'application/json;charset=utf-8');
-      success('JSON backup je preuzet.');
-      try {
-        await updateSettings({
-          lastBackupAt: new Date().toISOString(),
-        });
-      } catch {
-        setActionError('Backup je preuzet, ali datum poslednjeg backup-a nije sačuvan.');
+      const result = share
+        ? await shareTextFile({
+            // Chromium refuses to share .json files, so the same content travels as text.
+            filename: backup.filename.replace(/\.json$/, '.txt'),
+            content: backup.content,
+            type: 'text/plain',
+            title: 'Mirna — rezervna kopija',
+          })
+        : 'unsupported';
+      if (result === 'cancelled') return;
+      if (result === 'shared') {
+        success('Backup je prosleđen izabranoj aplikaciji.');
+      } else {
+        downloadText(backup.filename, backup.content, 'application/json;charset=utf-8');
+        success(
+          share
+            ? 'Deljenje ovog fajla nije podržano. Preuzimanje je pokrenuto.'
+            : 'Preuzimanje kopije je pokrenuto.',
+        );
       }
-    } catch (caught) {
-      setActionError(caught instanceof Error ? caught.message : 'JSON backup nije napravljen.');
+      try {
+        await updateSettings({ lastBackupAt: new Date().toISOString() });
+      } catch {
+        setActionError('Kopija je napravljena, ali datum nije sačuvan.');
+      }
+    } catch {
+      setActionError(
+        share
+          ? 'Deljenje kopije nije uspelo. Pokušajte da je preuzmete.'
+          : 'Preuzimanje kopije nije uspelo. Pokušajte ponovo.',
+      );
+    } finally {
+      setBusy(false);
     }
   };
   const markdownFilename = `mirna-chatgpt-${new Date().toISOString().slice(0, 10)}.md`;
@@ -128,9 +186,10 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     try {
       const content = markdown();
       const result = await shareTextFile({
-        filename: markdownFilename,
+        // Chromium refuses to share .md files.
+        filename: markdownFilename.replace(/\.md$/, '.txt'),
         content,
-        type: 'text/markdown;charset=utf-8',
+        type: 'text/plain',
         title: 'Mirna Financial Snapshot',
         text: 'Sažetak ličnih finansija iz aplikacije Mirna.',
       });
@@ -204,10 +263,16 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     setImportError('');
     setPreview(null);
     try {
-      const raw = await file.text();
+      const raw = await file.text().catch(() => {
+        throw new Error('Fajl nije pročitan. Izaberite ga ponovo.');
+      });
       setPreview(parseBackup(raw));
     } catch (caught) {
-      setImportError(caught instanceof Error ? caught.message : 'Backup nije pročitan.');
+      setImportError(
+        caught instanceof Error && !(caught instanceof ZodError)
+          ? caught.message
+          : 'Kopija nije ispravna ili nije u podržanom formatu. Izaberite drugi fajl iz aplikacije Mirna.',
+      );
     } finally {
       if (inputRef.current) inputRef.current.value = '';
     }
@@ -221,13 +286,31 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       <div className="grid gap-5 lg:grid-cols-2">
         <section>
           <h2 className="mb-2 text-sm font-bold text-muted">Backup i izvoz</h2>
+          {actionError ? (
+            <p role="alert" className="mb-3 rounded-xl bg-danger-soft p-3 text-sm text-danger">
+              {actionError}
+            </p>
+          ) : null}
           <Card className="divide-y p-0">
             <ExportRow
               icon={FileJson}
               title="Kompletan JSON backup"
               description="Sve tabele, veze i podešavanja za potpuno vraćanje."
               action={fullBackup}
+              disabled={exporting}
             />
+            {canShareBackup && (
+              <div className="px-4 py-2">
+                <Button
+                  className="w-full"
+                  variant="outline"
+                  disabled={sharing}
+                  onClick={() => void fullBackup(true)}
+                >
+                  <Share2 size={17} /> Podeli JSON backup
+                </Button>
+              </div>
+            )}
             <ExportRow
               icon={FileSpreadsheet}
               title="Transakcije kao CSV"
@@ -292,15 +375,14 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
               <div>
                 <h3 className="font-bold">Učitaj JSON backup</h3>
                 <p className="mt-1 text-xs leading-5 text-muted">
-                  Fajl se prvo parsira, validira i proverava referencijalno. Postojeći podaci se ne
-                  diraju dok ne potvrdite pregled.
+                  Mirna prvo proverava kopiju. Podaci se menjaju tek kada potvrdite uvoz.
                 </p>
               </div>
             </div>
             <input
               ref={inputRef}
               type="file"
-              accept="application/json,.json"
+              accept=".json,.txt,application/json,text/plain"
               className="sr-only"
               onChange={(event) => void readImport(event.target.files?.[0])}
             />
@@ -421,35 +503,59 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         </Card>
       </section>
 
-      {actionError ? (
-        <p role="alert" className="mt-4 rounded-xl bg-danger-soft p-3 text-sm text-danger">
-          {actionError}
-        </p>
-      ) : null}
-
       <section className="mt-6">
         <h2 className="mb-2 text-sm font-bold text-danger">Opasna zona</h2>
-        <Card className="flex items-center gap-3">
-          <span className="grid size-11 place-items-center rounded-2xl bg-danger-soft text-danger">
-            <RotateCcw size={20} />
-          </span>
-          <div className="flex-1">
-            <p className="font-bold">Obriši sve lokalne podatke</p>
-            <p className="text-xs text-muted">
-              Aplikacija se vraća na onboarding. Pre ovoga izvezite JSON backup.
+        {connected ? (
+          <Card>
+            <p className="font-bold">Brisanje nije dostupno dok je uređaj povezan</p>
+            <p className="mt-1 text-sm leading-5 text-muted">
+              I drugi uređaji bi dobili zahtev za brisanje. To može da zaustavi sinhronizaciju.
+              {disconnectHere
+                ? ' Prvo isključite samo ovaj uređaj.'
+                : ' Da biste obrisali podatke samo ovde, izaberite „Isključi samo ovaj uređaj“, pa se vratite ovde.'}
             </p>
-          </div>
-          <Button size="sm" variant="danger" onClick={() => setConfirmReset(true)}>
-            Obriši
-          </Button>
-        </Card>
+            {disconnectHere ? (
+              <Button className="mt-3" variant="outline" onClick={() => setConfirmDisconnect(true)}>
+                <Unplug size={17} /> Isključi samo ovaj uređaj
+              </Button>
+            ) : (
+              <Link
+                to="/more/sync"
+                className="mt-1 flex min-h-11 items-center gap-2 text-sm font-bold text-accent"
+              >
+                Sinhronizacija <ArrowRight size={16} />
+              </Link>
+            )}
+          </Card>
+        ) : connected === undefined ? (
+          <p role="status">Proveravam sinhronizaciju…</p>
+        ) : (
+          <Card className="flex items-center gap-3">
+            <span className="grid size-11 place-items-center rounded-2xl bg-danger-soft text-danger">
+              <RotateCcw size={20} />
+            </span>
+            <div className="flex-1">
+              <p className="font-bold">Obriši sve lokalne podatke</p>
+              <p className="text-xs text-muted">
+                Aplikacija se vraća na onboarding. Pre ovoga izvezite JSON backup.
+              </p>
+            </div>
+            <Button size="sm" variant="danger" onClick={() => setConfirmReset(true)}>
+              Obriši
+            </Button>
+          </Card>
+        )}
       </section>
 
       <ConfirmDialog
         open={confirmImport}
         onOpenChange={setConfirmImport}
         title="Zameniti sve postojeće podatke?"
-        description="Validirani backup će atomski zameniti sve lokalne tabele. Ako bilo koji upis ne uspe, trenutni podaci ostaju netaknuti."
+        description={
+          connected
+            ? 'Kopija će zameniti podatke na ovom uređaju. Izmene se prenose i na povezane uređaje.'
+            : 'Kopija će zameniti sve podatke na ovom uređaju. Ako uvoz ne uspe, podaci ostaju nepromenjeni.'
+        }
         danger
         confirmLabel="Zameni podatke"
         onConfirm={async () => {
@@ -459,22 +565,55 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             setPreview(null);
             setConfirmImport(false);
             success('Backup je uspešno vraćen.');
-          } catch {
-            setImportError('Uvoz nije primenjen. Postojeći podaci su ostali netaknuti.');
+          } catch (caught) {
+            const where = disconnectHere ? 'na dnu ove strane' : 'u odeljku „Sinhronizacija“';
+            setImportError(
+              caught instanceof BackupLimitError
+                ? `${caught.message} Isključivanje je ${where}.`
+                : `Uvoz nije primenjen. Postojeći podaci su ostali netaknuti.${
+                    connected && disconnectHere
+                      ? ' Prvo izaberite „Isključi samo ovaj uređaj“ na dnu ove strane, pa ponovite uvoz.'
+                      : ''
+                  }`,
+            );
             setConfirmImport(false);
           }
         }}
       />
       <ConfirmDialog
-        open={confirmReset}
+        open={confirmDisconnect && Boolean(connected)}
+        onOpenChange={setConfirmDisconnect}
+        title="Isključiti samo ovaj uređaj?"
+        description="Finansijski podaci ostaju na ovom uređaju. Uklanja se samo podešavanje sinhronizacije. Izmene koje još nisu poslate ostaju samo ovde. Drugi uređaji se ne menjaju."
+        danger
+        confirmLabel="Isključi ovaj uređaj"
+        onConfirm={async () => {
+          try {
+            sync?.services.clearSession();
+            await (sync?.services.disableLocalDevice ?? disableSyncOnThisDevice)();
+          } catch {
+            throw new Error(
+              'Uređaj nije isključen. Finansijski podaci nisu menjani. Pokušajte ponovo.',
+            );
+          }
+          success('Sinhronizacija je isključena samo na ovom uređaju.');
+          await sync?.refresh();
+        }}
+      />
+      <ConfirmDialog
+        open={confirmReset && connected === false}
         onOpenChange={setConfirmReset}
         title="Obrisati sve podatke sa ovog uređaja?"
         description="Ovo uključuje račune, transakcije, planove, ciljeve i podešavanja. Oporavak je moguć samo iz JSON backup-a."
         danger
         confirmLabel="Obriši sve"
         onConfirm={async () => {
-          await resetAllFinanceData();
-          setConfirmReset(false);
+          try {
+            await resetLocalFinanceData();
+            setConfirmReset(false);
+          } catch {
+            throw new Error('Podaci nisu obrisani. Proverite sinhronizaciju i pokušajte ponovo.');
+          }
         }}
       />
     </SettingsLayout>
