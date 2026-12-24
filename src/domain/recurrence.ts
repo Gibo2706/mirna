@@ -12,6 +12,7 @@ import {
   startOfMonth,
 } from 'date-fns';
 import type {
+  CommitmentFrequency,
   CommitmentOccurrence,
   FixedCommitment,
   LedgerTransaction,
@@ -45,6 +46,50 @@ export const plannedIncomeOccurrenceKey = (
   plannedIncome.frequency === 'monthly'
     ? `income:${plannedIncome.id}:${month}`
     : `income:${plannedIncome.id}:${expectedDate}`;
+
+/** The planned date, or month for monthly income, that a stored key was created for. */
+export const occurrencePeriod = (key: string): string => key.slice(key.lastIndexOf(':') + 1);
+
+const SETTLED_LENGTH = { weekly: 10, monthly: 7, yearly: 4 } as const;
+
+/** Monthly and yearly plans settle one period, whatever day their keys name. */
+export const settledPeriod = (key: string, frequency: CommitmentFrequency): string =>
+  occurrencePeriod(key).slice(0, SETTLED_LENGTH[frequency]);
+
+export const isCommitmentPayment = (
+  transaction: LedgerTransaction,
+  commitmentId: string,
+): boolean =>
+  transaction.source === 'commitment' &&
+  Boolean(transaction.occurrenceKey?.startsWith(`${commitmentId}:`)) &&
+  transaction.occurrenceKey!.lastIndexOf(':') === commitmentId.length;
+
+export const isPlannedIncomeReceipt = (
+  transaction: LedgerTransaction,
+  plannedIncomeId: string,
+): boolean =>
+  transaction.source === 'planned-income' &&
+  transaction.plannedIncomeId === plannedIncomeId &&
+  Boolean(transaction.occurrenceKey);
+
+/**
+ * A monthly plan has one occurrence per month and a yearly plan one per year.
+ * The stored key keeps the date planned at payment time, so after the plan is
+ * edited the entry still settles its period. Weekly entries need the exact date.
+ */
+const findSettlement = (
+  frequency: CommitmentFrequency,
+  key: string,
+  date: string,
+  settled: LedgerTransaction[],
+): LedgerTransaction | undefined => {
+  const exact = settled.find((transaction) => transaction.occurrenceKey === key);
+  if (exact || frequency === 'weekly') return exact;
+  const period = date.slice(0, SETTLED_LENGTH[frequency]);
+  return settled.find(
+    (transaction) => settledPeriod(transaction.occurrenceKey!, frequency) === period,
+  );
+};
 
 export function getCommitmentOccurrences(
   commitment: FixedCommitment,
@@ -80,14 +125,15 @@ export function getCommitmentOccurrences(
     }
   }
 
+  const payments = transactions.filter((transaction) =>
+    isCommitmentPayment(transaction, commitment.id),
+  );
+
   return dates
     .filter((date) => isSameMonth(date, monthStart) && inCommitmentRange(date, commitment))
     .map((date) => {
       const isoDate = toIsoDate(date);
       const key = occurrenceKey(commitment.id, isoDate);
-      const paid = transactions.find(
-        (transaction) => transaction.source === 'commitment' && transaction.occurrenceKey === key,
-      );
       return {
         key,
         commitmentId: commitment.id,
@@ -96,7 +142,7 @@ export function getCommitmentOccurrences(
         date: isoDate,
         categoryId: commitment.categoryId,
         accountId: commitment.accountId,
-        paidTransactionId: paid?.id,
+        paidTransactionId: findSettlement(commitment.frequency, key, isoDate, payments)?.id,
       };
     });
 }
@@ -111,6 +157,26 @@ export function getAllCommitmentOccurrences(
     .sort((left, right) => left.date.localeCompare(right.date));
 }
 
+/** The month whose plan holds the period that a stored key settles. */
+const settledMonth = (
+  key: string,
+  { frequency, startDate }: Pick<FixedCommitment, 'frequency' | 'startDate'>,
+): MonthKey =>
+  frequency === 'yearly'
+    ? `${settledPeriod(key, frequency)}-${startDate.slice(5, 7)}`
+    : occurrencePeriod(key).slice(0, 7);
+
+/** The occurrence a stored payment key settles today, or nothing if the plan no longer has it. */
+export const findSettledCommitment = (
+  commitment: FixedCommitment,
+  key: string,
+  transactions: LedgerTransaction[],
+): CommitmentOccurrence | undefined =>
+  getCommitmentOccurrences(commitment, settledMonth(key, commitment), transactions).find(
+    (item) =>
+      settledPeriod(item.key, commitment.frequency) === settledPeriod(key, commitment.frequency),
+  );
+
 /** Only dated, still open obligations carry forward. A budget is not a bill. */
 export function getPriorUnpaid(
   commitments: FixedCommitment[],
@@ -118,22 +184,21 @@ export function getPriorUnpaid(
   month: MonthKey,
   transactions: LedgerTransaction[],
 ) {
-  const paid = new Set(
-    transactions.filter((t) => t.source === 'commitment').map((t) => t.occurrenceKey),
-  );
   const occurrences: CommitmentOccurrence[] = [];
   const cutoff = parseISO(month + '-01');
   for (const commitment of commitments) {
     if (!commitment.active) continue;
     const end = commitment.endDate ? parseISO(commitment.endDate) : cutoff;
+    const payments = transactions.filter((t) => isCommitmentPayment(t, commitment.id));
     const step = commitment.frequency === 'yearly' ? 12 : 1;
     for (
       let cursor = startOfMonth(parseISO(commitment.startDate));
       cursor < cutoff && cursor <= end;
       cursor = addMonths(cursor, step)
     ) {
-      for (const occurrence of getCommitmentOccurrences(commitment, format(cursor, 'yyyy-MM'))) {
-        if (!paid.has(occurrence.key)) occurrences.push(occurrence);
+      const month = format(cursor, 'yyyy-MM');
+      for (const occurrence of getCommitmentOccurrences(commitment, month, payments)) {
+        if (!occurrence.paidTransactionId) occurrences.push(occurrence);
       }
     }
   }
@@ -195,15 +260,8 @@ export function getPlannedIncomeOccurrences(
     }
   }
 
-  const receivedByOccurrence = new Map(
-    transactions
-      .filter(
-        (transaction) =>
-          transaction.source === 'planned-income' &&
-          transaction.plannedIncomeId === plannedIncome.id &&
-          transaction.occurrenceKey,
-      )
-      .map((transaction) => [transaction.occurrenceKey!, transaction]),
+  const receipts = transactions.filter((transaction) =>
+    isPlannedIncomeReceipt(transaction, plannedIncome.id),
   );
 
   return dates
@@ -225,10 +283,23 @@ export function getPlannedIncomeOccurrences(
         expectedDate,
         categoryId: plannedIncome.categoryId,
         accountId: plannedIncome.accountId,
-        receivedTransactionId: receivedByOccurrence.get(key)?.id,
+        receivedTransactionId: findSettlement(plannedIncome.frequency, key, expectedDate, receipts)
+          ?.id,
       };
     });
 }
+
+/** The occurrence a stored receipt key settles today, or nothing if the plan no longer has it. */
+export const findSettledIncome = (
+  plannedIncome: PlannedIncome,
+  key: string,
+  transactions: LedgerTransaction[],
+): PlannedIncomeOccurrence | undefined =>
+  getPlannedIncomeOccurrences(plannedIncome, settledMonth(key, plannedIncome), transactions).find(
+    (item) =>
+      settledPeriod(item.key, plannedIncome.frequency) ===
+      settledPeriod(key, plannedIncome.frequency),
+  );
 
 export function getAllPlannedIncomeOccurrences(
   plannedIncomes: PlannedIncome[],

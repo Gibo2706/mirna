@@ -2,12 +2,14 @@ import { isMatch } from 'date-fns';
 import { z } from 'zod';
 import { calculateAccountBalances, calculateDebtProgress } from '@/domain/calculations';
 import { assertFinanceDataIntegrity } from '@/domain/integrity';
+import { assertPlanningEditsKeepHistory } from '@/domain/planHistory';
 import { financeDataSchema } from '@/domain/schemas';
 import type { FinanceData, FinanceSnapshot } from '@/domain/types';
+import { parseReadable, readableValidationMessage } from '@/domain/validation';
 import { db } from '@/db/database';
 import { auditFinanceDataChanges, auditedFinanceTransaction } from '@/db/sync/mutation-audit';
 import { createId } from '@/lib/id';
-import { formatDate } from '@/lib/dates';
+import { currentMonthKey, formatDate } from '@/lib/dates';
 import { formatRsd } from '@/lib/format';
 import { extractSingleJsonDocument, MAX_AI_PLAN_INPUT_BYTES } from './blueprint';
 
@@ -20,10 +22,13 @@ const notes = z.string().trim().max(2_000).nullable().optional();
 const ref = z.string().min(3).max(180);
 const isoDate = z
   .string()
-  .refine((value) => isMatch(value, 'yyyy-MM-dd'), 'Datum mora biti stvarni ISO datum.');
+  .refine(
+    (value) => isMatch(value, 'yyyy-MM-dd'),
+    'Datum mora postojati i biti zapisan kao 2032-07-31.',
+  );
 const monthKey = z
   .string()
-  .refine((value) => isMatch(value, 'yyyy-MM'), 'Mesec mora biti u YYYY-MM formatu.');
+  .refine((value) => isMatch(value, 'yyyy-MM'), 'Mesec mora biti zapisan kao 2032-07.');
 const nullableDate = isoDate.nullable();
 const nullableMonth = monthKey.nullable();
 
@@ -335,24 +340,39 @@ const findForbiddenField = (value: unknown): string | undefined => {
   return undefined;
 };
 
+/** The document's own structure has no form label, so name the JSON field itself. */
+const describeStructure = (error: z.ZodError): string => {
+  const path = error.issues[0]?.path.join('.');
+  return path ? `deo „${path}“ nije ispravan.` : readableValidationMessage(error);
+};
+
+const isAddGoalOperation = (value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  'op' in value &&
+  value.op === 'addGoalWithProtectedAccount';
+
 export function parsePlanPatch(raw: string): PlanPatch {
   const document = extractSingleJsonDocument(raw);
-  if (document.length > MAX_AI_PLAN_INPUT_BYTES) throw new Error('Predlog izmena je prevelik.');
+  if (document.length > MAX_AI_PLAN_INPUT_BYTES) throw new Error('Odgovor je prevelik.');
   let json: unknown;
   try {
     json = JSON.parse(document);
   } catch {
-    throw new Error('Sadržaj nije jedan validan JSON dokument.');
+    throw new Error(
+      'Odgovor nije cela izmena plana (jedan validan JSON). Nalepite samo ceo odgovor, bez drugog teksta.',
+    );
   }
   const forbidden = findForbiddenField(json);
   if (forbidden) {
-    throw new Error(`Predlog ne sme da menja istorijsko ili interno polje „${forbidden}”.`);
+    throw new Error(
+      `Izmena plana ne sme da menja ranije transakcije, stanje računa ni Mirnine unutrašnje podatke (polje „${forbidden}“).`,
+    );
   }
   const envelope = patchEnvelopeSchema.safeParse(json);
   if (!envelope.success) {
-    const issue = envelope.error.issues[0];
     throw new Error(
-      `Predlog nije validan: ${issue?.path.join('.') || 'format'} — ${issue?.message ?? 'greška'}`,
+      `Odgovor nije izmena plana koju Mirna razume: ${describeStructure(envelope.error)}`,
     );
   }
   const operations: PlanPatchOperation[] = envelope.data.operations.map((rawOperation, index) => {
@@ -364,28 +384,29 @@ export function parsePlanPatch(raw: string): PlanPatch {
         value.contributionEndMonth &&
         value.contributionEndMonth < value.contributionStartMonth
       ) {
-        throw new Error(`Operacija ${index + 1}: kraj plana doprinosa ne može biti pre početka.`);
+        throw new Error(`Izmena ${index + 1}: kraj štednje ne može biti pre početka.`);
       }
       return specialOperation.data;
     }
+    if (isAddGoalOperation(rawOperation)) {
+      throw new Error(`Izmena ${index + 1}: ${readableValidationMessage(specialOperation.error)}`);
+    }
     const parsedEnvelope = operationEnvelopeSchema.safeParse(rawOperation);
     if (!parsedEnvelope.success) {
-      const issue = parsedEnvelope.error.issues[0];
       throw new Error(
-        `Operacija ${index + 1} nije validna: ${issue?.path.join('.') || 'format'} — ${issue?.message ?? 'greška'}`,
+        `Izmena ${index + 1} nije ispravna: ${describeStructure(parsedEnvelope.error)}`,
       );
     }
     const operation = parsedEnvelope.data;
     if (operation.op === 'update') {
       if (!operation.ref || operation.value !== undefined || operation.changes === undefined) {
-        throw new Error(`Operacija ${index + 1}: update zahteva ref i changes.`);
+        throw new Error(
+          `Izmena ${index + 1}: nedostaje koja se stavka menja ili šta se na njoj menja.`,
+        );
       }
       const changes = updateSchemas[operation.entity].safeParse(operation.changes);
       if (!changes.success) {
-        const issue = changes.error.issues[0];
-        throw new Error(
-          `Operacija ${index + 1}: ${issue?.path.join('.') || 'changes'} — ${issue?.message ?? 'greška'}`,
-        );
+        throw new Error(`Izmena ${index + 1}: ${readableValidationMessage(changes.error)}`);
       }
       return { op: 'update', entity: operation.entity, ref: operation.ref, changes: changes.data };
     }
@@ -397,14 +418,13 @@ export function parsePlanPatch(raw: string): PlanPatch {
         operation.changes !== undefined ||
         operation.value === undefined
       ) {
-        throw new Error(`Operacija ${index + 1}: create nije podržan za ovaj oblik ili entitet.`);
+        throw new Error(
+          `Izmena ${index + 1}: ovakva nova stavka ne može da se doda (create nije podržan).`,
+        );
       }
       const value = schema.safeParse(operation.value);
       if (!value.success) {
-        const issue = value.error.issues[0];
-        throw new Error(
-          `Operacija ${index + 1}: ${issue?.path.join('.') || 'value'} — ${issue?.message ?? 'greška'}`,
-        );
+        throw new Error(`Izmena ${index + 1}: ${readableValidationMessage(value.error)}`);
       }
       return { op: 'create', entity: operation.entity, value: value.data };
     }
@@ -414,7 +434,9 @@ export function parsePlanPatch(raw: string): PlanPatch {
       operation.changes !== undefined ||
       !archivableEntities.has(operation.entity)
     ) {
-      throw new Error(`Operacija ${index + 1}: archive nije podržan za ovaj oblik ili entitet.`);
+      throw new Error(
+        `Izmena ${index + 1}: ova stavka ne može ovako da se arhivira (archive nije podržan).`,
+      );
     }
     return { op: 'archive', entity: operation.entity, ref: operation.ref };
   });
@@ -567,11 +589,16 @@ const resolveRef = <T extends { id: string }>(
   reference: unknown,
 ): T => {
   if (typeof reference !== 'string' || !reference.startsWith(`${expectedEntity}:`)) {
-    throw new Error(`Referenca „${String(reference)}” nije ${expectedEntity} referenca.`);
+    throw new Error(
+      `Odgovor pominje pogrešnu vrstu stavke („${String(reference)}“). Zatražite ispravljen odgovor.`,
+    );
   }
   const id = reference.slice(expectedEntity.length + 1);
   const value = values.find((candidate) => candidate.id === id);
-  if (!value) throw new Error(`Referenca „${reference}” više ne postoji.`);
+  if (!value)
+    throw new Error(
+      `Stavka koju odgovor pominje više ne postoji („${reference}“). Zatražite nov odgovor.`,
+    );
   return value;
 };
 
@@ -653,7 +680,7 @@ const createEntity = (
     case 'quickAddPreset':
       return { id: createId('preset'), ...value };
     case 'account':
-      throw new Error('Patch ne kreira račune sa početnim stanjem.');
+      throw new Error('Izmena plana ne može da otvori račun na kom već ima novca.');
   }
 };
 
@@ -747,12 +774,19 @@ export function preparePlanPatch(patch: PlanPatch, snapshot: FinanceSnapshot): P
     const reference = operation.ref ?? '';
     const expectedPrefix = `${operation.entity}:`;
     if (!reference.startsWith(expectedPrefix)) {
-      throw new Error(`Operacija ${index + 1} koristi referencu pogrešnog tipa.`);
+      throw new Error(
+        `Izmena ${index + 1} se odnosi na pogrešnu vrstu stavke. Zatražite ispravljen odgovor.`,
+      );
     }
     const target = collection.find((value) => value.id === reference.slice(expectedPrefix.length));
-    if (!target) throw new Error(`Operacija ${index + 1}: „${reference}” ne postoji.`);
+    if (!target)
+      throw new Error(
+        `Izmena ${index + 1}: stavka koju menja ne postoji („${reference}“). Zatražite nov odgovor.`,
+      );
     if (touched.has(reference)) {
-      throw new Error(`Entitet „${reference}” je promenjen više puta u istom predlogu.`);
+      throw new Error(
+        `Stavka „${displayName(operation.entity, target)}“ menja se više puta u istom odgovoru. Zatražite da sve bude u jednoj izmeni.`,
+      );
     }
     touched.add(reference);
 
@@ -771,7 +805,7 @@ export function preparePlanPatch(patch: PlanPatch, snapshot: FinanceSnapshot): P
     }
 
     if (operation.entity === 'plannedEvent' && target.paidTransactionId) {
-      throw new Error('Plaćeni događaj ne može biti promenjen kroz Predlog izmena.');
+      throw new Error('Plaćen događaj ne može da se menja preko izmene plana.');
     }
     const mapped = mapChanges(operation.entity, operation.changes ?? {}, data);
     const previewChanges = Object.entries(operation.changes ?? {}).map(([field, value]) => {
@@ -810,8 +844,9 @@ export function preparePlanPatch(patch: PlanPatch, snapshot: FinanceSnapshot): P
     });
   });
 
-  const parsed = financeDataSchema.parse(data);
+  const parsed = parseReadable(financeDataSchema, data);
   assertFinanceDataIntegrity(parsed);
+  assertPlanningEditsKeepHistory(snapshot, parsed, currentMonthKey());
   return {
     patch,
     sourceFingerprint: planningFingerprint(cloneFinanceData(snapshot)),
@@ -887,7 +922,7 @@ export async function applyPlanPatch(prepared: PreparedPlanPatch): Promise<void>
     async (audit) => {
       const current = await readInsidePatchTransaction();
       if (planningFingerprint(current) !== prepared.sourceFingerprint) {
-        throw new Error('Plan se promenio od pregleda. Ponovo učitajte Predlog izmena.');
+        throw new Error('Plan se promenio od kada ste pregledali izmene. Nalepite odgovor ponovo.');
       }
       const next: FinanceData = {
         ...prepared.nextData,
@@ -896,8 +931,10 @@ export async function applyPlanPatch(prepared: PreparedPlanPatch): Promise<void>
         categories: current.categories,
         settings: current.settings,
       };
-      const parsed = financeDataSchema.parse(next);
+      const parsed = parseReadable(financeDataSchema, next);
       assertFinanceDataIntegrity(parsed);
+      // The fingerprint ignores the ledger; a payment may have arrived since the preview.
+      assertPlanningEditsKeepHistory(current, parsed, currentMonthKey());
       await db.accounts.bulkPut(parsed.accounts);
       await db.plannedIncomes.bulkPut(parsed.plannedIncomes);
       await db.commitments.bulkPut(parsed.commitments);

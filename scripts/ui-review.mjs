@@ -58,7 +58,7 @@ const importFixture = async (page) => {
   await page.goto(baseUrl);
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
-  await page.getByRole('button', { name: /Uvezi backup/ }).click();
+  await page.getByRole('button', { name: /Vrati iz rezervne kopije/ }).click();
   await page.locator('input[type="file"]').setInputFiles({
     name: 'synthetic-review.json',
     mimeType: 'application/json',
@@ -71,7 +71,7 @@ const importFixture = async (page) => {
       }),
     ),
   });
-  await page.getByRole('button', { name: 'Vrati backup' }).click();
+  await page.getByRole('button', { name: 'Vrati podatke' }).click();
   await page.getByRole('navigation', { name: 'Glavna navigacija' }).waitFor();
 };
 

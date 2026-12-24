@@ -26,9 +26,9 @@ const PaymentForm = ({
   const [mode, setMode] = useState<'new' | 'existing'>('new');
   const [amount, setAmount] = useState(occurrence.amount);
   const [date, setDate] = useState(todayIso());
-  const [accountId, setAccountId] = useState(occurrence.accountId);
-  const [funding, setFunding] = useState(false);
-  const [fundingAccountId, setFundingAccountId] = useState('');
+  const [chosenAccountId, setAccountId] = useState(occurrence.accountId);
+  const [fundingWanted, setFunding] = useState(false);
+  const [chosenFundingId, setFundingAccountId] = useState('');
   const [notes, setNotes] = useState('');
   const [search, setSearch] = useState('');
   const [transactionId, setTransactionId] = useState('');
@@ -50,9 +50,15 @@ const PaymentForm = ({
   const selected = candidates.find((t) => t.id === transactionId);
   const mismatch = Boolean(selected && selected.amount !== occurrence.amount);
   const protectedAccounts = snapshot.accounts.filter((a) => a.protected && !a.archived);
+  // The last savings account may be archived while the sheet is open.
+  const funding = fundingWanted && protectedAccounts.length > 0;
   const paymentAccounts = snapshot.accounts.filter(
     (a) => !a.archived && (!funding || !a.protected),
   );
+  // The planned or chosen account may be archived or removed; then nothing is selected.
+  const accountId = paymentAccounts.find((a) => a.id === chosenAccountId)?.id ?? '';
+  const fundingAccountId = protectedAccounts.find((a) => a.id === chosenFundingId)?.id ?? '';
+  const unavailable = 'Račun više nije dostupan. Izaberite drugi račun.';
   const impacts = getProtectedSpendingImpacts(
     snapshot,
     funding
@@ -156,7 +162,10 @@ const PaymentForm = ({
             <Field label="Datum plaćanja">
               <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
             </Field>
-            <Field label="Račun plaćanja">
+            <Field
+              label="Račun plaćanja"
+              error={chosenAccountId && !accountId ? unavailable : undefined}
+            >
               <AccountPicker
                 snapshot={snapshot}
                 accountIds={paymentAccounts.map((a) => a.id)}
@@ -182,10 +191,17 @@ const PaymentForm = ({
                 />
                 Koristi štednju
               </label>
+            ) : fundingWanted ? (
+              <p role="status" className="text-sm text-muted">
+                Štednja više nije dostupna. Ceo iznos ide sa računa plaćanja.
+              </p>
             ) : null}
             {funding ? (
               <>
-                <Field label="Iz štednje">
+                <Field
+                  label="Iz štednje"
+                  error={chosenFundingId && !fundingAccountId ? unavailable : undefined}
+                >
                   <AccountPicker
                     snapshot={snapshot}
                     accountIds={protectedAccounts.map((a) => a.id)}
@@ -200,7 +216,7 @@ const PaymentForm = ({
               </>
             ) : null}
             <ProtectedSpendingPreview impacts={impacts} />
-            {insufficient && (!funding || fundingAccountId) ? (
+            {insufficient && (funding ? fundingAccountId : accountId) ? (
               <p role="status" className="text-sm text-danger">
                 Nema dovoljno sredstava. Izaberite drugi račun ili manji iznos.
               </p>

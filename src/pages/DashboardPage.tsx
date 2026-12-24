@@ -18,6 +18,8 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Progress } from '@/components/ui/Progress';
 import { Sheet } from '@/components/ui/Sheet';
+import { isWithin30Days, shouldRemindBackup } from '@/features/export/backupReminder';
+import { useOptionalSyncRuntime } from '@/features/sync/runtime/SyncRuntimeProvider';
 import { TransactionSummary } from '@/features/transactions/TransactionSummary';
 import { useToast } from '@/components/ToastProvider';
 import { CommitmentPaymentSheet } from '@/features/commitments/CommitmentPaymentSheet';
@@ -42,7 +44,9 @@ const SectionLink = ({ title, to, action }: { title: string; to: string; action:
 );
 
 export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
-  const month = currentMonthKey(useCurrentDate());
+  const now = useCurrentDate();
+  const month = currentMonthKey(now);
+  const sync = useOptionalSyncRuntime();
   const { success } = useToast();
   const [safeInfoOpen, setSafeInfoOpen] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
@@ -122,6 +126,23 @@ export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     snapshot.debts.some((value) => value.status === 'open') ||
     snapshot.plannedEvents.some((value) => !value.paidTransactionId);
   const hasFinancialActivity = hasPlan || snapshot.transactions.length > 0;
+  const setup = sync?.localStatus?.setup;
+  // Transient states (loading, a running cycle, queued changes) must not toggle the row.
+  const syncLoading = Boolean(sync && !sync.localStatus && !sync.loadError);
+  const showBackupReminder =
+    !syncLoading &&
+    shouldRemindBackup({
+      now,
+      lastBackupAt: snapshot.settingsRecord.lastBackupAt,
+      hasActivity: hasFinancialActivity || snapshot.debtPayments.length > 0,
+      healthySync:
+        setup?.vault.status === 'active' &&
+        setup.metadata.bootstrapMode === 'complete' &&
+        !setup.metadata.syncBlockReason &&
+        !setup.metadata.lastErrorCode &&
+        isWithin30Days(now, setup.metadata.lastSuccessfulSyncAt) &&
+        sync?.localStatus?.pendingConflictCount === 0,
+    });
 
   useEffect(() => {
     const displayMode = window.matchMedia('(display-mode: standalone)');
@@ -257,6 +278,18 @@ export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
               </span>
             </span>
           </button>
+
+          {showBackupReminder && (
+            <Link
+              to="/more/data"
+              className="flex min-h-11 items-center justify-between gap-2 border-b text-sm text-muted"
+            >
+              Sačuvajte kopiju podataka
+              <span className="flex shrink-0 items-center font-bold text-accent">
+                Sačuvaj <ChevronRight size={16} aria-hidden="true" />
+              </span>
+            </Link>
+          )}
 
           {!hasPlan && (
             <section>

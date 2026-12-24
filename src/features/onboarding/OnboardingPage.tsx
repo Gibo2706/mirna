@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Database,
-  FileJson,
   LockKeyhole,
   Plus,
   ShieldCheck,
@@ -17,6 +16,7 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Field, Input, Select } from '@/components/ui/Field';
 import { parseIntegerInput } from '@/lib/format';
+import { useLatestFile } from '@/lib/useLatestFile';
 import { parseBackup, replaceWithBackup, type ImportPreview } from '@/features/export/backup';
 import { BlueprintWorkflow } from '@/features/ai-plan/BlueprintWorkflow';
 import { genericCategories, initializeGenericSetup, type GenericSetupInput } from './genericSetup';
@@ -46,6 +46,15 @@ const validInputs = (button: HTMLButtonElement) => {
   return firstInvalid?.reportValidity() ?? true;
 };
 
+// Rules inside a copy are already in Serbian; the two general messages only repeat our first line.
+const describeCopyError = (caught: unknown) => {
+  const message = caught instanceof Error ? caught.message : '';
+  const detail = /^(Backup nije validan ili|Ovaj fajl)/.test(message)
+    ? ''
+    : message.replace(/^Backup nije validan: /, '');
+  return `Ovaj fajl nije rezervna kopija iz Mirne ili je oštećen. Izaberite drugi fajl. ${detail}`.trim();
+};
+
 const optionalInteger = (value: string): number | undefined =>
   value.trim() ? parseIntegerInput(value) : undefined;
 
@@ -58,6 +67,7 @@ export const OnboardingPage = ({
 }) => {
   const navigate = useNavigate();
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const latestFile = useLatestFile();
   const hasPendingSetup = Boolean(
     snapshot &&
     (snapshot.accounts.length ||
@@ -98,14 +108,14 @@ export const OnboardingPage = ({
 
   const commitSetup = async (includeGoal = goalEnabled) => {
     if (includeGoal && (!goalName.trim() || goalAmount <= 0)) {
-      setError('Unesite naziv i ciljni iznos ili isključite prvi cilj.');
+      setError('Unesite naziv cilja i koliko novca želite da skupite, ili isključite prvi cilj.');
       return;
     }
     const categoryKeys = budgets
       .filter((value) => value.amount > 0)
       .map((value) => value.categoryKey);
     if (new Set(categoryKeys).size !== categoryKeys.length) {
-      setError('Svaka kategorija može imati samo jedan početni budžet.');
+      setError('Istu kategoriju ste izabrali dva puta. Ostavite po jedan budžet za svaku.');
       return;
     }
     setSaving(true);
@@ -145,8 +155,25 @@ export const OnboardingPage = ({
       await updateSettings({ onboardingCompleted: true });
       void navigate(destination, { replace: true });
     } catch {
-      setError('Završetak nije sačuvan. Pokušajte ponovo.');
+      setError('Podešavanje nije završeno. Pokušajte ponovo.');
       setSaving(false);
+    }
+  };
+
+  const chooseCopy = async (file: File) => {
+    setError('');
+    setBackupPreview(null);
+    let content: string | undefined;
+    try {
+      content = await latestFile.read(file);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Fajl nije pročitan.');
+    }
+    if (content === undefined) return;
+    try {
+      setBackupPreview(parseBackup(content));
+    } catch (caught) {
+      setError(describeCopyError(caught));
     }
   };
 
@@ -210,16 +237,18 @@ export const OnboardingPage = ({
               : 'Vaši finansijski podaci ostaju na ovom uređaju.'}
           </h1>
           <p className="mt-5 leading-7">
-            Mirna čuva podatke u ovom pregledaču. Ne traži nalog ni pristup banci.
+            Mirna čuva podatke u internet pregledaču na ovom uređaju. Ne traži nalog ni pristup
+            banci.
           </p>
           {syncEnabled && (
             <p className="mt-4 leading-7">
-              Ako uključite sinhronizaciju, Mirna šifruje podatke na uređaju pre slanja na server.
+              Ako uključite sinhronizaciju (isti podaci na više uređaja), Mirna ih pre slanja
+              zaključava tako da server ne može da ih pročita.
             </p>
           )}
           <p className="mt-4 leading-7 text-muted">
-            Pre brisanja podataka pregledača ili promene telefona sačuvajte rezervnu kopiju (JSON)
-            na sigurnom mestu.
+            Ako obrišete podatke pregledača ili promenite telefon, možete ih izgubiti. Zato prvo
+            sačuvajte rezervnu kopiju na sigurnom mestu.
           </p>
           <Button className="mt-8 w-full" size="lg" onClick={() => setStep('choice')}>
             Razumem, nastavi
@@ -243,14 +272,14 @@ export const OnboardingPage = ({
           />
           <Choice
             icon={Database}
-            title="Uvezi backup"
-            description="Vratite podatke iz Mirnine JSON kopije."
+            title="Vrati iz rezervne kopije"
+            description="Ako ste ranije sačuvali kopiju iz Mirne."
             onClick={() => setStep('backup')}
           />
           <Choice
             icon={FileInput}
             title="Već imam finansijski plan"
-            description="Uvezite plan koji ste pripremili uz AI pomoć."
+            description="Prenesite plan koji ste dogovorili sa AI (na primer ChatGPT)."
             onClick={() => setStep('blueprint')}
           />
         </div>
@@ -264,14 +293,14 @@ export const OnboardingPage = ({
         {back('choice')}
         <StepHeader
           current={1}
-          title="Postavite stvarnu osnovu"
+          title="Koliko sada imate?"
           description="Dovoljan je jedan račun. Sve ostalo možete dodati kasnije."
         />
         <div className="mt-7 grid gap-5">
           <Field label="Naziv glavnog računa">
             <Input value={accountName} onChange={(event) => setAccountName(event.target.value)} />
           </Field>
-          <Field label="Trenutno stanje (RSD)" hint="Početno stanje nije prihod.">
+          <Field label="Trenutno stanje (RSD)" hint="Ovo se ne računa kao prihod.">
             <Input
               inputMode="numeric"
               value={currentBalance}
@@ -295,7 +324,7 @@ export const OnboardingPage = ({
                 onChange={(event) => setMonthlyIncome(optionalInteger(event.target.value))}
               />
             </Field>
-            <Field label="Očekivani dan (opciono)">
+            <Field label="Očekivani dan (opciono)" hint="Dan u mesecu kada stiže.">
               <Input
                 type="number"
                 min={1}
@@ -325,7 +354,7 @@ export const OnboardingPage = ({
                 <span>
                   <strong className="block">Tek treba da stigne ovog meseca</strong>
                   <span className="mt-1 block text-sm text-muted">
-                    Planirani prihod počinje u tekućem mesecu.
+                    Plata se računa već od ovog meseca.
                   </span>
                 </span>
               </label>
@@ -341,7 +370,7 @@ export const OnboardingPage = ({
                 <span>
                   <strong className="block">Već je uključena u trenutno stanje</strong>
                   <span className="mt-1 block text-sm text-muted">
-                    Ne dodajemo lažni priliv; plan plate počinje sledećeg meseca.
+                    Nećemo je dodati još jednom. Računa se od sledećeg meseca.
                   </span>
                 </span>
               </label>
@@ -372,7 +401,7 @@ export const OnboardingPage = ({
         <StepHeader
           current={2}
           title="Prvi mesečni budžet"
-          description="Opciono. Dodajte samo ono što vam je sada korisno."
+          description="Opciono. Budžet je iznos koji planirate da potrošite za mesec dana, na primer na hranu."
         />
         <div className="mt-7 grid gap-3">
           {budgets.map((budget) => (
@@ -468,7 +497,7 @@ export const OnboardingPage = ({
         <StepHeader
           current={3}
           title="Želite li da dodate prvi cilj?"
-          description="Opciono. Mirna će napraviti povezan namenski štedni račun."
+          description="Opciono. Mirna će za cilj otvoriti poseban štedni račun u aplikaciji. To nije račun u banci."
         />
         <label className="mt-7 flex min-h-14 items-center gap-3 rounded-xl border bg-surface px-4">
           <input
@@ -510,7 +539,7 @@ export const OnboardingPage = ({
                 <span>
                   <strong className="block">Pravim rezervu za nepredviđeno</strong>
                   <span className="mt-1 block text-sm text-muted">
-                    Fond ostaje aktivan i kada dostigne ciljni iznos.
+                    Cilj ostaje i kada skupite ceo iznos, pa ga možete ponovo dopuniti.
                   </span>
                 </span>
               </label>
@@ -518,14 +547,14 @@ export const OnboardingPage = ({
             <Field label="Naziv cilja">
               <Input value={goalName} onChange={(event) => setGoalName(event.target.value)} />
             </Field>
-            <Field label="Ciljni iznos (RSD)">
+            <Field label="Ciljni iznos (RSD)" hint="Koliko želite da skupite.">
               <Input
                 inputMode="numeric"
                 value={goalAmount || ''}
                 onChange={(event) => setGoalAmount(parseIntegerInput(event.target.value))}
               />
             </Field>
-            <Field label="Ciljni datum (opciono)">
+            <Field label="Ciljni datum (opciono)" hint="Do kada želite da skupite novac.">
               <Input
                 type="date"
                 value={goalDate}
@@ -564,45 +593,37 @@ export const OnboardingPage = ({
     return (
       <OnboardingShell>
         {back('choice')}
-        <p className="text-sm font-semibold text-accent">Povratak podataka</p>
-        <h1 className="mt-1 text-3xl font-extrabold tracking-tight">Uvezite Mirna backup</h1>
+        <h1 className="mt-1 text-3xl font-extrabold tracking-tight">Vratite rezervnu kopiju</h1>
         <p className="mt-2 leading-7 text-muted">
-          Backup vraća celu aplikaciju, uključujući istorijske transakcije. To nije AI Blueprint.
+          Kopija vraća sve što ste imali, i ranije transakcije. Plan dogovoren sa AI prenosi se
+          preko „Već imam finansijski plan“.
         </p>
         <input
           ref={backupInputRef}
           type="file"
-          accept="application/json,.json"
+          accept=".json,.txt,application/json,text/plain"
           className="sr-only"
           onChange={(event) => {
             const file = event.target.files?.[0];
-            if (!file) return;
-            setError('');
-            void file
-              .text()
-              .then((content) => setBackupPreview(parseBackup(content)))
-              .catch((caught) =>
-                setError(caught instanceof Error ? caught.message : 'Backup nije pročitan.'),
-              )
-              .finally(() => {
-                if (backupInputRef.current) backupInputRef.current.value = '';
-              });
+            event.target.value = '';
+            if (file) void chooseCopy(file);
           }}
         />
         <Button
           className="mt-7 w-full"
           size="lg"
           variant="outline"
+          disabled={saving}
           onClick={() => backupInputRef.current?.click()}
         >
-          <FileJson size={18} /> Izaberi JSON backup
+          <FileInput size={18} /> Izaberi rezervnu kopiju
         </Button>
         {backupPreview ? (
           <Card className="mt-5">
-            <h2 className="font-bold">Backup je validan</h2>
+            <h2 className="font-bold">Kopija je ispravna</h2>
             <p className="mt-2 text-sm text-muted">
-              {backupPreview.counts.accounts} računa · {backupPreview.counts.transactions}{' '}
-              transakcija · {backupPreview.counts.goals} ciljeva
+              Računa: {backupPreview.counts.accounts} · Transakcija:{' '}
+              {backupPreview.counts.transactions} · Ciljeva: {backupPreview.counts.goals}
             </p>
             <Button
               className="mt-5 w-full"
@@ -610,12 +631,12 @@ export const OnboardingPage = ({
               onClick={() => {
                 setSaving(true);
                 void replaceWithBackup(backupPreview).catch(() => {
-                  setError('Backup nije vraćen. Lokalni podaci su ostali netaknuti.');
+                  setError('Podaci nisu vraćeni. Ono što je već na uređaju nije promenjeno.');
                   setSaving(false);
                 });
               }}
             >
-              {saving ? 'Vraćam…' : 'Vrati backup'}
+              {saving ? 'Vraćam…' : 'Vrati podatke'}
             </Button>
           </Card>
         ) : null}
@@ -652,7 +673,7 @@ export const OnboardingPage = ({
         </span>
         <h1 className="mt-7 text-4xl font-extrabold tracking-tight">Mirna je spremna.</h1>
         <p className="mt-3 leading-7 text-muted">
-          Počnite sa pregledom ili dodajte još detalja svog plana kada vam odgovara.
+          Otvorite početnu stranu ili odmah dodajte još stavki u plan. To možete i kasnije.
         </p>
         {error ? <ErrorMessage>{error}</ErrorMessage> : null}
         <div className="mt-8 grid gap-3">
@@ -660,7 +681,7 @@ export const OnboardingPage = ({
             Idi na početnu
           </Button>
           <Button variant="secondary" disabled={saving} onClick={() => void finish('/more')}>
-            Još malo podesi plan
+            Dodaj još stavki u plan
           </Button>
         </div>
       </div>

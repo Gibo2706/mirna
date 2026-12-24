@@ -2,6 +2,60 @@
 
 All notable changes to Mirna are documented here.
 
+## [2.5.0] - 2026-12-24
+
+### Added
+
+- "Gde je otišao novac" on the month page: expenses by category, compared with
+  the same days of the previous month.
+- Transaction search by description, note, account, category and amount,
+  without needing diacritics, with filters for type, account, category and
+  month, totals for the result and entries grouped by day.
+- "Ponovi" to record a saved manual entry again, and "Vrati" to undo a deletion
+  together with everything it changed.
+- Withdrawing money from savings, paying a bill directly from savings and
+  linking an already recorded expense to a bill.
+- A reminder when a backup is missing or old, and backup sharing as a text file
+  where the browser cannot share JSON.
+
+### Changed
+
+- Redesigned the phone layout of the home screen, lists and payment forms.
+- Everyday words and calmer layouts on all secondary screens and the first run: a backup is "rezervna kopija", a Blueprint "novi plan" and a Patch
+  "izmena plana". File formats are unchanged.
+- Sync questions say in plain words what each device recorded and what each
+  answer does.
+- Unpaid bills and events from earlier months now stay reserved, so the
+  safe-to-spend amount and the forecast can be lower than before.
+- A salary scenario amount is now the monthly total, split over the payouts that
+  are still open.
+- An event payment accepts the amount that was really paid.
+- Used categories, linked goals and accounts with active plans are protected
+  from changes that would break them.
+
+### Fixed
+
+- Moving a bill's due day no longer reopens months that were already paid.
+- Received income no longer stays counted as expected.
+- A weekly salary no longer multiplies a scenario amount.
+- The event payment form keeps the chosen account and date.
+- Quick Add no longer records to an archived account.
+- Archived goals no longer report a shortfall.
+- Resetting a synced device can no longer delete data on other devices, and a
+  restore too large to sync is stopped before anything is written.
+- Two devices that paid the same bill offline no longer stop syncing or record
+  the bill twice; the app asks which payment to keep. Devices that are already
+  stuck recover after the update.
+- Changes made offline are sent soon after the network returns, and encrypted
+  sync recovers more reliably when another device joins.
+- A confirmation applies only to what it shows; if the record or the chosen
+  backup file changes meanwhile, it closes with an explanation.
+- Validation errors are readable sentences.
+
+### Security
+
+- Updated dependencies with known advisories.
+
 ## [2.4.1] - 2026-08-20
 
 ### Changed

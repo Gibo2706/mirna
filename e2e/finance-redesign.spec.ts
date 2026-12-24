@@ -11,7 +11,7 @@ const seed = async (page: Page, funded = false, overdue = false) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
-  await page.getByRole('button', { name: /Uvezi backup/ }).click();
+  await page.getByRole('button', { name: /Vrati iz rezervne kopije/ }).click();
   const data = createSyntheticFinanceFixtureData(
     defaultSyntheticFinanceFixtureInput(new Date('2032-07-28T10:00:00Z')),
   );
@@ -60,8 +60,8 @@ const seed = async (page: Page, funded = false, overdue = false) => {
       }),
     ),
   });
-  await expect(page.getByRole('heading', { name: 'Backup je validan' })).toBeVisible();
-  await page.getByRole('button', { name: 'Vrati backup' }).click();
+  await expect(page.getByRole('heading', { name: 'Kopija je ispravna' })).toBeVisible();
+  await page.getByRole('button', { name: 'Vrati podatke' }).click();
   await expect(page.getByRole('heading', { name: /jul 2032/i })).toBeVisible();
   const dismiss = page.getByRole('button', { name: 'U redu', exact: true });
   if (await dismiss.isVisible()) await dismiss.click();

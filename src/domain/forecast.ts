@@ -90,6 +90,7 @@ const TIGHT_INCOME_RATIO = 0.1;
 
 export function calculateForecast(input: ForecastInput): ForecastMonth[] {
   const months = input.months ?? 12;
+  const primarySalary = input.plannedIncomes.find((plan) => plan.active && plan.isPrimarySalary);
   const activeAccounts = input.accounts.filter((account) => !account.archived);
   const accountById = new Map(activeAccounts.map((account) => [account.id, account]));
   const protectedByAccount = Object.fromEntries(
@@ -149,25 +150,43 @@ export function calculateForecast(input: ForecastInput): ForecastMonth[] {
   for (let offset = 0; offset < months; offset += 1) {
     const month = format(addMonths(parseISO(`${input.startMonth}-01`), offset), 'yyyy-MM');
     const isCurrentMonth = offset === 0;
-    const scenarioApplies = Boolean(input.scenario && month >= input.scenario.startMonth);
-
     const incomeOccurrences = getAllPlannedIncomeOccurrences(
       input.plannedIncomes,
       month,
       input.transactions,
-    ).filter((occurrence) => !occurrence.receivedTransactionId);
+    );
+    if (input.scenario && month >= input.scenario.startMonth && primarySalary) {
+      const pending = incomeOccurrences.filter(
+        (item) => item.plannedIncomeId === primarySalary.id && !item.receivedTransactionId,
+      );
+      if (pending.length) {
+        // Schedule edits change occurrence dates. The original key keeps the salary period.
+        const period = `income:${primarySalary.id}:${month}`;
+        const received = input.transactions
+          .filter(
+            (transaction) =>
+              transaction.source === 'planned-income' &&
+              transaction.plannedIncomeId === primarySalary.id &&
+              transaction.occurrenceKey?.startsWith(period),
+          )
+          .reduce((sum, transaction) => sum + transaction.amount, 0);
+        const remaining = Math.max(0, input.scenario.monthlyAmount - received);
+        const share = Math.floor(remaining / pending.length);
+        const extra = remaining % pending.length;
+        // Occurrences are chronological. Give the first ones one extra dinar each.
+        pending.forEach((item, index) => {
+          item.amount = share + (index < extra ? 1 : 0);
+        });
+      }
+    }
     const actualIncome = input.transactions
       .filter((transaction) => transaction.type === 'income' && transaction.date.startsWith(month))
       .reduce((sum, transaction) => sum + transaction.amount, 0);
     let plannedIncome = 0;
     for (const occurrence of incomeOccurrences) {
-      const plan = input.plannedIncomes.find((value) => value.id === occurrence.plannedIncomeId);
-      const amount =
-        scenarioApplies && plan?.isPrimarySalary
-          ? input.scenario!.monthlyAmount
-          : occurrence.amount;
-      plannedIncome += amount;
-      applyToAccount(occurrence.accountId, amount);
+      if (occurrence.receivedTransactionId) continue;
+      plannedIncome += occurrence.amount;
+      applyToAccount(occurrence.accountId, occurrence.amount);
     }
     const totalMonthIncome = actualIncome + plannedIncome;
 
@@ -291,7 +310,9 @@ export function calculateForecast(input: ForecastInput): ForecastMonth[] {
       input.goals
         .filter(
           (goal) =>
-            !goalUsed[goal.id] && Boolean(goal.targetDate && goal.targetDate.slice(0, 7) <= month),
+            !goal.archived &&
+            !goalUsed[goal.id] &&
+            Boolean(goal.targetDate && goal.targetDate.slice(0, 7) <= month),
         )
         .map((goal) => [
           goal.id,

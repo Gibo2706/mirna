@@ -1,6 +1,6 @@
 # Mirna Encrypted Sync — Architecture
 
-Status: stable `2.4.1` client, protocol version 1
+Status: stable `2.5.0` client, protocol version 1
 Deployment boundary: existing staging-named encrypted data plane
 Production status: enabled through the existing authorized Worker
 Review status: independent security review required
@@ -307,6 +307,16 @@ operations carry the sorted operation IDs they resolve, so every device can
 recognize the decision and avoid presenting the same conflict again. A pending
 conflict defers both compaction and server acknowledgement until the user makes
 that decision.
+
+A verified group is merged in memory and checked against the finance integrity
+rules before anything is written. A group that would break them, for example a
+second payment of a bill that this device already paid, becomes a pending
+conflict as a whole; finance data stays unchanged and later groups continue.
+The decision is one signed group with the final value of every record it
+covers, including linked transfers, event links and goal status, so another
+device applies all of it or none. A pending conflict whose obstacle disappears
+is merged without a question. When both devices delete the same record, both
+keep the same tombstone.
 
 ## Worker, D1 and R2 responsibilities
 

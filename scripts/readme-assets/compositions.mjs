@@ -1,11 +1,10 @@
 const encodeAsset = (buffer, mediaType) =>
   `data:${mediaType};base64,${Buffer.from(buffer).toString('base64')}`;
 
-const phone = ({ source, label, className = '' }) => `
+const phone = ({ source, className = '' }) => `
   <figure class="phone ${className}">
     <div class="speaker" aria-hidden="true"></div>
     <img src="${source}" alt="" />
-    <figcaption>${label}</figcaption>
   </figure>
 `;
 
@@ -32,23 +31,6 @@ const baseStyles = `
     width: 100%;
     height: 100%;
     object-fit: cover;
-  }
-  .phone figcaption {
-    position: absolute;
-    left: 50%;
-    bottom: 18px;
-    transform: translateX(-50%);
-    min-width: 108px;
-    padding: 7px 12px;
-    border: 1px solid rgb(255 255 255 / 0.12);
-    border-radius: 999px;
-    background: rgb(16 19 17 / 0.88);
-    color: #f3f5f2;
-    font-size: 13px;
-    font-weight: 750;
-    text-align: center;
-    white-space: nowrap;
-    backdrop-filter: blur(12px);
   }
   .speaker {
     position: absolute;
@@ -122,65 +104,13 @@ export const createHeroMarkup = ({ icon, home, forecast }) => {
         <div class="rail" aria-hidden="true"></div>
         <section class="copy">
           <div class="brand"><img src="${iconSource}" alt="" /><strong>Mirna</strong></div>
-          <h1>Plan. Track. See what comes next.</h1>
-          <p class="detail">A calm, local-first personal finance PWA that keeps the plan, actual activity and forecast distinct.</p>
+          <h1>Know what is left to spend this month.</h1>
+          <p class="detail">A personal finance app for planning the month and recording what happened. Data stays on your device unless you turn on encrypted sync.</p>
           <p class="signal">Local-first · Offline-ready</p>
         </section>
         <section class="stage">
-          ${phone({ source: homeSource, label: 'Home', className: 'home' })}
-          ${phone({ source: forecastSource, label: 'Forecast', className: 'forecast' })}
-        </section>
-      </main>
-    </body>
-  </html>`;
-};
-
-export const createOverviewMarkup = ({ home, month, forecast }) => {
-  const screens = {
-    home: encodeAsset(home, 'image/png'),
-    month: encodeAsset(month, 'image/png'),
-    forecast: encodeAsset(forecast, 'image/png'),
-  };
-
-  return `<!doctype html>
-  <html lang="en">
-    <head>
-      <meta charset="utf-8" />
-      <style>
-        ${baseStyles}
-        .canvas { background: #f1f2ee; color: #171a18; }
-        header { position: absolute; top: 58px; left: 74px; right: 74px; display: flex; align-items: end; justify-content: space-between; }
-        h1 { margin: 0; font-size: 50px; letter-spacing: -0.045em; }
-        header p { margin: 0 0 6px; color: #69716c; font-size: 19px; }
-        .panels { position: absolute; inset: 145px 62px 48px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
-        .panel { position: relative; overflow: hidden; border: 1px solid #d9ddd7; border-radius: 34px; background: #fff; }
-        .panel-copy { position: absolute; z-index: 2; top: 30px; left: 32px; }
-        .panel-copy span { color: #2f7d64; font-size: 13px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; }
-        .panel-copy h2 { margin: 7px 0 0; font-size: 28px; letter-spacing: -0.035em; }
-        .panel .phone { top: 120px; left: 50%; width: 310px; height: 670px; transform: translateX(-50%); }
-        .panel:nth-child(2) { background: #17251f; color: #fff; border-color: #17251f; }
-        .panel:nth-child(2) .panel-copy span { color: #64b792; }
-      </style>
-    </head>
-    <body>
-      <main class="canvas">
-        <header>
-          <h1>Plan and reality, side by side.</h1>
-          <p>Deterministic views from one synthetic local dataset.</p>
-        </header>
-        <section class="panels">
-          <article class="panel">
-            <div class="panel-copy"><span>Plan</span><h2>Shape the month</h2></div>
-            ${phone({ source: screens.month, label: 'Month' })}
-          </article>
-          <article class="panel">
-            <div class="panel-copy"><span>Actual</span><h2>Know today</h2></div>
-            ${phone({ source: screens.home, label: 'Home' })}
-          </article>
-          <article class="panel">
-            <div class="panel-copy"><span>Forecast</span><h2>Look ahead</h2></div>
-            ${phone({ source: screens.forecast, label: 'Forecast' })}
-          </article>
+          ${phone({ source: homeSource, className: 'home' })}
+          ${phone({ source: forecastSource, className: 'forecast' })}
         </section>
       </main>
     </body>
@@ -207,21 +137,20 @@ export const createSocialPreviewMarkup = ({ icon, home, forecast }) => {
         .local { display: flex; align-items: center; gap: 10px; margin-top: 34px; color: #b8c2bb; font-size: 18px; font-weight: 700; }
         .local::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #64b792; }
         .stage { position: absolute; inset: 34px 36px 34px auto; width: 540px; border: 1px solid #29312d; border-radius: 38px; background: #151916; }
-        .home { top: 34px; left: 34px; width: 238px; height: 514px; transform: rotate(-2deg); border-width: 9px; border-radius: 31px; }
-        .forecast { top: 34px; right: 34px; width: 238px; height: 514px; transform: rotate(2deg); border-width: 9px; border-radius: 31px; }
-        .phone figcaption { display: none; }
+        .home { top: 42px; left: 24px; width: 232px; height: 488px; transform: rotate(-2deg); border-width: 9px; border-radius: 31px; }
+        .forecast { top: 42px; right: 24px; width: 232px; height: 488px; transform: rotate(2deg); border-width: 9px; border-radius: 31px; }
       </style>
     </head>
     <body>
       <main class="canvas">
         <section class="copy">
           <div class="brand"><img src="${iconSource}" alt="" /><strong>Mirna</strong></div>
-          <h1>Calm personal finance planning, kept on your device.</h1>
+          <h1>Monthly money planning, kept on your device.</h1>
           <p class="local">Local-first · Offline PWA</p>
         </section>
         <section class="stage">
-          ${phone({ source: homeSource, label: 'Home', className: 'home' })}
-          ${phone({ source: forecastSource, label: 'Forecast', className: 'forecast' })}
+          ${phone({ source: homeSource, className: 'home' })}
+          ${phone({ source: forecastSource, className: 'forecast' })}
         </section>
       </main>
     </body>

@@ -245,6 +245,7 @@ export class OperationSyncService {
         }
         if (!progressed) break;
       }
+      await this.#repository.mergeUnblockedConflicts(setup);
 
       const acknowledgedServerCursor = await this.#repository.advanceAcknowledgedCursor(setup);
       if (options.acknowledge !== false) {

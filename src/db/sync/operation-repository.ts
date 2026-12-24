@@ -1,5 +1,5 @@
-import Dexie, { type Table } from 'dexie';
-import { canonicalizeJson, type CanonicalJson } from '@/domain/sync/canonical';
+import Dexie from 'dexie';
+import { canonicalizeJson } from '@/domain/sync/canonical';
 import {
   createEncryptedOperation,
   hashEntityState,
@@ -12,15 +12,24 @@ import {
   type AcceptedOperationEnvelopeV1,
   type CausalFrontierV1,
   type OperationEnvelopeV1,
+  type OperationTombstoneV1,
   type SyncFinancialEntityType,
   type SyncOperationV1,
 } from '@/domain/sync/operation';
-import { validateFinanceData, readFinanceDataInTransaction } from '../finance-data';
 import { db, financeTables, type FinanceDatabase } from '../database';
+import {
+  groupPendingConflicts,
+  readCausalMetadata,
+  readRemoteProposal,
+  type RemoteOrigin,
+} from './conflict-plan';
+import { entityKey, entityTable, mergeFinanceChanges, type EntityValue } from './finance-entities';
 import { normalizeSyncJsonValue, parseSyncMutationIntent } from './mutation-audit';
+import { nextCreatedAsSettlement, wasCreatedAsSettlement } from './settlements';
 import {
   SYNC_METADATA_RECORD_ID,
   type LocalSyncSetup,
+  type SyncConflictRecord,
   type SyncEntityStateRecord,
   type SyncInboxRecord,
   type SyncMetadataRecord,
@@ -57,43 +66,6 @@ const entityStateId = (
 
 const frontierId = (vaultId: string, deviceId: string): string => `${vaultId}:${deviceId}`;
 
-const entityTable = (
-  database: FinanceDatabase,
-  entityType: SyncFinancialEntityType,
-): Table<{ id: string }, string> => {
-  const table = (() => {
-    switch (entityType) {
-      case 'account':
-        return database.accounts;
-      case 'transaction':
-        return database.transactions;
-      case 'category':
-        return database.categories;
-      case 'planned-income':
-        return database.plannedIncomes;
-      case 'commitment':
-        return database.commitments;
-      case 'variable-budget':
-        return database.variableBudgets;
-      case 'goal':
-        return database.goals;
-      case 'debt':
-        return database.debts;
-      case 'debt-payment':
-        return database.debtPayments;
-      case 'planned-event':
-        return database.plannedEvents;
-      case 'quick-add-preset':
-        return database.presets;
-      case 'salary-scenario':
-        return database.salaryScenarios;
-      case 'settings':
-        return database.settings;
-    }
-  })();
-  return table as unknown as Table<{ id: string }, string>;
-};
-
 const stateFromValue = async (
   vaultId: string,
   entityType: SyncFinancialEntityType,
@@ -124,6 +96,129 @@ const stateFromValue = async (
     updatedAt,
   };
 };
+
+/** The fields that decide whether one remote change may follow the local entity state. */
+interface RemoteStep {
+  readonly operationId: string;
+  readonly entityType: SyncFinancialEntityType;
+  readonly entityId: string;
+  readonly value: EntityValue | null;
+  readonly tombstone: OperationTombstoneV1 | null;
+  readonly origin: RemoteOrigin;
+  readonly resolves: readonly string[];
+}
+
+const remoteStepState = (
+  vaultId: string,
+  step: RemoteStep,
+  updatedAt: string,
+): SyncEntityStateRecord => ({
+  id: entityStateId(vaultId, step.entityType, step.entityId),
+  vaultId,
+  entityType: step.entityType,
+  entityId: step.entityId,
+  entityVersion: step.origin.result.entityVersion,
+  stateHash: step.origin.result.stateHash,
+  tombstone: step.origin.result.tombstone,
+  canonicalTombstone: step.tombstone ? canonicalizeJson(step.tombstone) : undefined,
+  lastOperationId: step.operationId,
+  lastDeviceId: step.origin.deviceId,
+  lastDeviceSequence: step.origin.deviceSequence,
+  lastLamportTime: step.origin.lamportTime,
+  updatedAt,
+});
+
+/** The entity state after an acceptable step, or `null` when a person has to decide. */
+const acceptRemoteStep = (
+  current: SyncEntityStateRecord | null,
+  step: RemoteStep,
+  resolvesPendingConflict: boolean,
+  next: SyncEntityStateRecord,
+): SyncEntityStateRecord | null => {
+  const { precondition, result } = step.origin;
+  const preconditionMatches = current
+    ? precondition.entityVersion === current.entityVersion &&
+      precondition.stateHash === current.stateHash &&
+      precondition.tombstone === current.tombstone
+    : precondition.entityVersion === 0 &&
+      precondition.stateHash === null &&
+      !precondition.tombstone;
+  if (
+    current &&
+    result.stateHash === current.stateHash &&
+    result.tombstone === current.tombstone &&
+    result.entityVersion <= current.entityVersion
+  ) {
+    return current;
+  }
+  if (current?.tombstone && result.tombstone && !preconditionMatches) {
+    // Both devices deleted it. Keep the same tombstone everywhere, whatever the order.
+    const currentWins =
+      current.entityVersion > result.entityVersion ||
+      (current.entityVersion === result.entityVersion && current.stateHash > result.stateHash);
+    return currentWins ? current : next;
+  }
+  const resultMatches =
+    current?.stateHash === result.stateHash && current.tombstone === result.tombstone;
+  return preconditionMatches || resultMatches || resolvesPendingConflict ? next : null;
+};
+
+/** Whether a transaction came into being as a payment, judged from pending remote changes. */
+const createdInConflicts = (conflicts: readonly SyncConflictRecord[]): boolean => {
+  const steps = conflicts
+    .map((conflict) => ({
+      value: readRemoteProposal(conflict).value,
+      precondition: readCausalMetadata(conflict).remoteOrigin?.precondition,
+    }))
+    .sort(
+      (left, right) =>
+        (left.precondition?.entityVersion ?? 1) - (right.precondition?.entityVersion ?? 1),
+    );
+  return steps.reduce(
+    (created, { value, precondition }) =>
+      nextCreatedAsSettlement(created, precondition?.entityVersion !== 0, value),
+    false,
+  );
+};
+
+/** The state after a change, with the local note about how the transaction came to be. */
+const withSettlementOrigin = (
+  next: SyncEntityStateRecord,
+  previous: {
+    readonly state: SyncEntityStateRecord | null | undefined;
+    readonly value: unknown;
+    readonly answered: readonly SyncConflictRecord[];
+  },
+  value: unknown,
+): SyncEntityStateRecord =>
+  next.entityType === 'transaction'
+    ? {
+        ...next,
+        createdAsSettlement: nextCreatedAsSettlement(
+          previous.state
+            ? wasCreatedAsSettlement(previous.state, previous.value)
+            : createdInConflicts(previous.answered),
+          next.entityVersion > 1,
+          value,
+        ),
+      }
+    : next;
+
+const stepFromOperation = (operation: SyncOperationV1): RemoteStep => ({
+  operationId: operation.operationId,
+  entityType: operation.command.entityType,
+  entityId: operation.command.entityId,
+  value: operation.command.value as EntityValue | null,
+  tombstone: operation.command.tombstone,
+  origin: {
+    deviceId: operation.deviceId,
+    deviceSequence: operation.deviceSequence,
+    lamportTime: operation.lamportTime,
+    precondition: operation.command.precondition,
+    result: operation.command.result,
+  },
+  resolves: operation.resolvesOperationIds ?? [],
+});
 
 const operationEnvelopeFromRecord = (record: SyncOutboxRecord): OperationEnvelopeV1 => {
   if (!record.encryptedEnvelope) {
@@ -198,7 +293,8 @@ const causalFrontierFromRows = (
       deviceSequence: row.lastDeviceSequence,
       operationHash: row.lastOperationHash!,
     }))
-    .sort((left, right) => left.deviceId.localeCompare(right.deviceId));
+    // The protocol orders device IDs by code unit; a locale would sort "a" before "B".
+    .sort((left, right) => (left.deviceId < right.deviceId ? -1 : 1));
 
 export class SyncOperationRepository {
   constructor(
@@ -279,6 +375,8 @@ export class SyncOperationRepository {
         this.database.syncOutbox,
         this.database.syncFrontier,
         this.database.syncEntityStates,
+        this.database.syncConflicts,
+        this.database.syncInbox,
       ],
       async () => {
         const currentGroup = (
@@ -318,7 +416,8 @@ export class SyncOperationRepository {
             );
           }
           const stateId = entityStateId(setup.vault.vaultId, intent.entityType, intent.entityId);
-          let state = stateById.get(stateId);
+          const stateBefore = stateById.get(stateId);
+          let state = stateBefore;
           if (!state && intent.previousValue !== null) {
             state = await Dexie.waitFor(
               stateFromValue(
@@ -330,7 +429,16 @@ export class SyncOperationRepository {
               ),
             );
           }
-          if (state && !state.tombstone) {
+          const answered = intent.resolvesOperationIds
+            ? await this.#conflictsClosedBy(setup.vault.vaultId, record.operationId)
+            : [];
+          const resolvedState = await this.#newestRemoteState(setup.vault.vaultId, answered);
+          if (resolvedState && resolvedState.entityVersion > (state?.entityVersion ?? 0)) {
+            // A decision follows the newest version it answers, so the other device can
+            // accept it. The intent already carries the complete chosen value.
+            state = resolvedState;
+            maximumLamport = Math.max(maximumLamport, resolvedState.lastLamportTime);
+          } else if (state && !state.tombstone) {
             if (intent.previousValue === null) {
               throw new LocalOperationStateError(
                 'Outbox precondition nema prethodnu živu vrednost.',
@@ -435,23 +543,27 @@ export class SyncOperationRepository {
             encryptedEnvelope: canonicalizeJson(envelope),
             updatedAt: now,
           };
-          const nextState: SyncEntityStateRecord = {
-            id: stateId,
-            vaultId: setup.vault.vaultId,
-            entityType: intent.entityType,
-            entityId: intent.entityId,
-            entityVersion: operation.command.result.entityVersion,
-            stateHash: operation.command.result.stateHash,
-            tombstone: operation.command.result.tombstone,
-            canonicalTombstone: operation.command.tombstone
-              ? canonicalizeJson(operation.command.tombstone)
-              : undefined,
-            lastOperationId: operation.operationId,
-            lastDeviceId: operation.deviceId,
-            lastDeviceSequence: operation.deviceSequence,
-            lastLamportTime: operation.lamportTime,
-            updatedAt: now,
-          };
+          const nextState = withSettlementOrigin(
+            {
+              id: stateId,
+              vaultId: setup.vault.vaultId,
+              entityType: intent.entityType,
+              entityId: intent.entityId,
+              entityVersion: operation.command.result.entityVersion,
+              stateHash: operation.command.result.stateHash,
+              tombstone: operation.command.result.tombstone,
+              canonicalTombstone: operation.command.tombstone
+                ? canonicalizeJson(operation.command.tombstone)
+                : undefined,
+              lastOperationId: operation.operationId,
+              lastDeviceId: operation.deviceId,
+              lastDeviceSequence: operation.deviceSequence,
+              lastLamportTime: operation.lamportTime,
+              updatedAt: now,
+            },
+            { state: stateBefore, value: intent.previousValue, answered },
+            intent.value,
+          );
           const nextFrontier = {
             id: frontierId(setup.vault.vaultId, setup.device.deviceId),
             vaultId: setup.vault.vaultId,
@@ -669,234 +781,427 @@ export class SyncOperationRepository {
     ) {
       throw new LocalOperationStateError('Primljena mutation grupa nije kompletna.');
     }
-    return this.database.transaction(
-      'rw',
-      [
-        ...financeTables(this.database),
-        this.database.syncEntityStates,
-        this.database.syncFrontier,
-        this.database.syncInbox,
-        this.database.syncConflicts,
-      ],
-      async () => {
-        const now = this.now().toISOString();
-        const workingStates = new Map<string, SyncEntityStateRecord | null>();
-        const proposals: Array<{
-          opened: OpenedRemoteOperation;
-          current: SyncEntityStateRecord | null;
-          localValue: { id: string } | undefined;
-          preconditionMatches: boolean;
-          resultMatchesCurrent: boolean;
-          resolvedConflictIds: readonly string[];
-          accepted: boolean;
-        }> = [];
-        for (const opened of ordered) {
-          const { operation } = opened;
-          const { command } = operation;
-          const stateId = entityStateId(setup.vault.vaultId, command.entityType, command.entityId);
-          let current = workingStates.get(stateId);
-          const table = entityTable(this.database, command.entityType);
-          const localValue = await table.get(command.entityId);
-          if (current === undefined) {
-            current = (await this.database.syncEntityStates.get(stateId)) ?? null;
-            if (!current && localValue) {
-              current = await Dexie.waitFor(
-                stateFromValue(
-                  setup.vault.vaultId,
-                  command.entityType,
-                  command.entityId,
-                  localValue,
-                  now,
-                ),
-              );
-            }
-          }
-          const preconditionMatches = current
-            ? command.precondition.entityVersion === current.entityVersion &&
-              command.precondition.stateHash === current.stateHash &&
-              command.precondition.tombstone === current.tombstone
-            : command.precondition.entityVersion === 0 &&
-              command.precondition.stateHash === null &&
-              !command.precondition.tombstone;
-          const resultMatchesCurrent = Boolean(
-            current &&
-            command.result.stateHash === current.stateHash &&
-            command.result.tombstone === current.tombstone,
+    return this.database.transaction('rw', this.#remoteApplyTables(), async () => {
+      const now = this.now().toISOString();
+      const vaultId = setup.vault.vaultId;
+      const workingStates = new Map<string, SyncEntityStateRecord>();
+      const workingValues = new Map<string, EntityValue | null>();
+      const proposals: Array<{
+        operation: SyncOperationV1;
+        step: RemoteStep;
+        current: SyncEntityStateRecord | null;
+        localValue: { id: string } | undefined;
+        resolvedConflicts: readonly SyncConflictRecord[];
+        accepted: boolean;
+      }> = [];
+      const unsent = await this.#unsentEntities(vaultId);
+      for (const { operation } of ordered) {
+        const step = stepFromOperation(operation);
+        if (unsent.has(entityKey(step.entityType, step.entityId))) {
+          // Edited here after this run finished sending. The next run sends that edit
+          // first; writing now would erase it and break the outbox chain.
+          throw new LocalOperationStateError(
+            'Podatak je promenjen tokom sinhronizacije. Sinhronizacija će se ponoviti.',
           );
-          const resolvedConflictIds = operation.resolvesOperationIds
-            ? (
-                await this.database.syncConflicts
-                  .where('[vaultId+resolutionState]')
-                  .equals([setup.vault.vaultId, 'pending'])
-                  .filter(
-                    (conflict) =>
-                      conflict.entityType === command.entityType &&
-                      conflict.entityId === command.entityId &&
-                      operation.resolvesOperationIds!.includes(conflict.remoteOperationId),
-                  )
-                  .toArray()
-              ).map((conflict) => conflict.id)
-            : [];
-          const accepted =
-            preconditionMatches || resultMatchesCurrent || resolvedConflictIds.length > 0;
-          proposals.push({
-            opened,
-            current,
-            localValue,
-            preconditionMatches,
-            resultMatchesCurrent,
-            resolvedConflictIds,
-            accepted,
-          });
-          if (accepted) {
-            const preservesNewerEquivalentState =
-              resultMatchesCurrent &&
-              current !== null &&
-              command.result.entityVersion <= current.entityVersion;
-            workingStates.set(
-              stateId,
-              preservesNewerEquivalentState
-                ? current
-                : {
-                    id: stateId,
-                    vaultId: setup.vault.vaultId,
-                    entityType: command.entityType,
-                    entityId: command.entityId,
-                    entityVersion: command.result.entityVersion,
-                    stateHash: command.result.stateHash,
-                    tombstone: command.result.tombstone,
-                    canonicalTombstone: command.tombstone
-                      ? canonicalizeJson(command.tombstone)
-                      : undefined,
-                    lastOperationId: operation.operationId,
-                    lastDeviceId: operation.deviceId,
-                    lastDeviceSequence: operation.deviceSequence,
-                    lastLamportTime: operation.lamportTime,
-                    updatedAt: now,
-                  },
-            );
-          }
         }
+        const stateId = entityStateId(vaultId, step.entityType, step.entityId);
+        const localValue = await entityTable(this.database, step.entityType).get(step.entityId);
+        const current = workingStates.get(stateId) ?? (await this.#localState(vaultId, step, now));
+        const { conflicts: resolvedConflicts, answersState } = await this.#answeredBy(
+          vaultId,
+          step,
+          current,
+        );
+        const next = acceptRemoteStep(
+          current,
+          step,
+          answersState,
+          withSettlementOrigin(
+            remoteStepState(vaultId, step, now),
+            {
+              state: current,
+              value: workingValues.has(stateId) ? workingValues.get(stateId) : localValue,
+              answered: resolvedConflicts,
+            },
+            step.value,
+          ),
+        );
+        proposals.push({
+          operation,
+          step,
+          current,
+          localValue,
+          resolvedConflicts,
+          accepted: next !== null,
+        });
+        if (next) workingStates.set(stateId, next);
+        workingValues.set(stateId, step.value);
+      }
 
-        if (proposals.every((proposal) => proposal.accepted)) {
-          for (const { operation } of ordered) {
-            const table = entityTable(this.database, operation.command.entityType);
-            if (operation.command.value === null) {
-              await table.delete(operation.command.entityId);
-            } else {
-              const localSettings =
-                operation.command.entityType === 'settings'
-                  ? await this.database.settings.get('settings')
-                  : undefined;
-              const value =
-                operation.command.entityType === 'settings' && localSettings
-                  ? {
-                      ...(operation.command.value as Record<string, CanonicalJson>),
-                      appearance: localSettings.appearance,
-                      installHintDismissed: localSettings.installHintDismissed,
-                      ...(localSettings.lastBackupAt
-                        ? { lastBackupAt: localSettings.lastBackupAt }
-                        : {}),
-                    }
-                  : operation.command.value;
-              await table.put(value as { id: string });
-            }
-          }
-          validateFinanceData(await readFinanceDataInTransaction(this.database));
-          await this.database.syncEntityStates.bulkPut(
-            [...workingStates.values()].filter(
-              (state): state is SyncEntityStateRecord => state !== null,
-            ),
-          );
-          for (const proposal of proposals) {
-            const { operation } = proposal.opened;
-            for (const conflictId of proposal.resolvedConflictIds) {
-              const conflict = await this.database.syncConflicts.get(conflictId);
-              if (!conflict || conflict.resolutionState !== 'pending') continue;
-              await this.database.syncConflicts.put({
-                ...conflict,
-                resolutionState: 'resolved-custom',
-                resolvedAt: now,
-                resolutionOperationId: operation.operationId,
-              });
-            }
-          }
-        } else {
-          for (const proposal of proposals) {
-            const { operation } = proposal.opened;
+      // A group that verifies but cannot join the local finance data is a disagreement
+      // for a person to decide, not an error: throwing here would stop every later group.
+      const acceptedByState = proposals.every((proposal) => proposal.accepted);
+      const applied =
+        acceptedByState &&
+        (await mergeFinanceChanges(
+          this.database,
+          proposals.map(({ step }) => step),
+        ));
+      if (applied) {
+        await this.database.syncEntityStates.bulkPut([...workingStates.values()]);
+        for (const { operation, resolvedConflicts } of proposals) {
+          for (const conflict of resolvedConflicts) {
             await this.database.syncConflicts.put({
-              id: `${setup.vault.vaultId}:${operation.operationId}`,
-              vaultId: setup.vault.vaultId,
-              entityType: operation.command.entityType,
-              entityId: operation.command.entityId,
-              localOperationId: proposal.current?.lastOperationId ?? 'snapshot-baseline',
-              remoteOperationId: operation.operationId,
-              mutationGroupId: operation.mutationGroupId,
-              mutationGroupIndex: operation.mutationGroupIndex,
-              mutationGroupSize: operation.mutationGroupSize,
-              localCanonicalProposal: canonicalizeJson(
-                normalizeSyncJsonValue(
-                  proposal.localValue ?? {
-                    tombstone: proposal.current?.tombstone ?? false,
-                    stateHash: proposal.current?.stateHash ?? null,
-                  },
-                ),
-              ),
-              remoteCanonicalProposal: canonicalizeJson({
-                value: operation.command.value,
-                tombstone: operation.command.tombstone,
-              }),
-              causalMetadata: canonicalizeJson({
-                mutationGroupId: operation.mutationGroupId,
-                mutationGroupIndex: operation.mutationGroupIndex,
-                mutationGroupSize: operation.mutationGroupSize,
-                localState: proposal.current
-                  ? {
-                      entityVersion: proposal.current.entityVersion,
-                      stateHash: proposal.current.stateHash,
-                      tombstone: proposal.current.tombstone,
-                    }
-                  : null,
-                remotePrecondition: operation.command.precondition,
-                remoteFrontier: operation.causalFrontier,
-              }),
-              resolutionState: 'pending',
-              detectedAt: now,
+              ...conflict,
+              resolutionState: 'resolved-custom',
+              resolvedAt: now,
+              resolutionOperationId: operation.operationId,
             });
           }
         }
-
-        for (const opened of ordered) {
-          const { operation, operationHash } = opened;
-          const currentFrontier = await this.database.syncFrontier.get(
-            frontierId(setup.vault.vaultId, operation.deviceId),
-          );
-          if (
-            currentFrontier &&
-            operation.deviceSequence !== currentFrontier.lastDeviceSequence + 1
-          ) {
-            throw new LocalOperationStateError('Primena bi preskočila per-device sequence.');
-          }
-          await this.database.syncFrontier.put({
-            id: frontierId(setup.vault.vaultId, operation.deviceId),
-            vaultId: setup.vault.vaultId,
-            deviceId: operation.deviceId,
-            lastDeviceSequence: operation.deviceSequence,
-            lastOperationHash: operationHash,
-            acknowledgedServerCursor: currentFrontier?.acknowledgedServerCursor ?? 0,
-            updatedAt: now,
-          });
-          const inbox = await this.database.syncInbox.get(operation.operationId);
-          if (!inbox) throw new LocalOperationStateError('Primljena operacija nije staged.');
-          await this.database.syncInbox.put({
-            ...inbox,
-            state: proposals.every((proposal) => proposal.accepted) ? 'applied' : 'conflicted',
-            processedAt: now,
+      } else {
+        for (const { operation, step, current, localValue } of proposals) {
+          await this.database.syncConflicts.put({
+            id: `${vaultId}:${operation.operationId}`,
+            vaultId,
+            entityType: step.entityType,
+            entityId: step.entityId,
+            localOperationId: current?.lastOperationId ?? 'snapshot-baseline',
+            remoteOperationId: operation.operationId,
+            mutationGroupId: operation.mutationGroupId,
+            mutationGroupIndex: operation.mutationGroupIndex,
+            mutationGroupSize: operation.mutationGroupSize,
+            localCanonicalProposal: canonicalizeJson(
+              normalizeSyncJsonValue(
+                localValue ?? {
+                  tombstone: current?.tombstone ?? false,
+                  stateHash: current?.stateHash ?? null,
+                },
+              ),
+            ),
+            remoteCanonicalProposal: canonicalizeJson({
+              value: operation.command.value,
+              tombstone: operation.command.tombstone,
+            }),
+            causalMetadata: canonicalizeJson({
+              mutationGroupId: operation.mutationGroupId,
+              mutationGroupIndex: operation.mutationGroupIndex,
+              mutationGroupSize: operation.mutationGroupSize,
+              localState: current
+                ? {
+                    entityVersion: current.entityVersion,
+                    stateHash: current.stateHash,
+                    tombstone: current.tombstone,
+                  }
+                : null,
+              remotePrecondition: operation.command.precondition,
+              remoteFrontier: operation.causalFrontier,
+              remoteOrigin: step.origin,
+              remoteResolves: [...step.resolves],
+              cause: acceptedByState ? 'finance-integrity' : 'concurrent-change',
+            }),
+            resolutionState: 'pending',
+            detectedAt: now,
           });
         }
-        return proposals.every((proposal) => proposal.accepted) ? 'applied' : 'conflicted';
+      }
+
+      for (const opened of ordered) {
+        const { operation, operationHash } = opened;
+        const currentFrontier = await this.database.syncFrontier.get(
+          frontierId(setup.vault.vaultId, operation.deviceId),
+        );
+        if (
+          currentFrontier &&
+          operation.deviceSequence !== currentFrontier.lastDeviceSequence + 1
+        ) {
+          throw new LocalOperationStateError('Primena bi preskočila per-device sequence.');
+        }
+        await this.database.syncFrontier.put({
+          id: frontierId(setup.vault.vaultId, operation.deviceId),
+          vaultId: setup.vault.vaultId,
+          deviceId: operation.deviceId,
+          lastDeviceSequence: operation.deviceSequence,
+          lastOperationHash: operationHash,
+          acknowledgedServerCursor: currentFrontier?.acknowledgedServerCursor ?? 0,
+          updatedAt: now,
+        });
+        const inbox = await this.database.syncInbox.get(operation.operationId);
+        if (!inbox) throw new LocalOperationStateError('Primljena operacija nije staged.');
+        await this.database.syncInbox.put({
+          ...inbox,
+          state: applied ? 'applied' : 'conflicted',
+          processedAt: now,
+        });
+      }
+      const merged = await this.#mergeUnblocked(vaultId, unsent, now);
+      return applied || merged.has(first.mutationGroupId) ? 'applied' : 'conflicted';
+    });
+  }
+
+  /**
+   * Pending conflicts that a resolution answers: the operations it names, everything
+   * those answered themselves, and older operations of the same devices on the same
+   * entity, which the named ones already include.
+   *
+   * `answersState` tells whether the decision may replace `current`. It may not when the
+   * record changed here in a way the decision does not name: then a person decides again.
+   */
+  async #answeredBy(
+    vaultId: string,
+    step: RemoteStep,
+    current: SyncEntityStateRecord | null,
+  ): Promise<{ conflicts: SyncConflictRecord[]; answersState: boolean }> {
+    if (step.resolves.length === 0) return { conflicts: [], answersState: false };
+    const pending = await this.database.syncConflicts
+      .where('[vaultId+resolutionState]')
+      .equals([vaultId, 'pending'])
+      .filter(
+        (conflict) =>
+          conflict.entityType === step.entityType &&
+          conflict.entityId === step.entityId &&
+          conflict.remoteOperationId !== step.operationId,
+      )
+      .toArray();
+    const resolved = new Map<string, SyncConflictRecord>();
+    const covered = new Map([[step.origin.deviceId, step.origin.deviceSequence]]);
+    const unread = pending.length > 0 ? [...step.resolves] : [];
+    for (let id = unread.pop(); id !== undefined; id = unread.pop()) {
+      const named = await this.database.syncInbox.get(id);
+      if (named?.deviceId && named.deviceSequence) {
+        covered.set(
+          named.deviceId,
+          Math.max(covered.get(named.deviceId) ?? 0, named.deviceSequence),
+        );
+      }
+      for (const conflict of pending) {
+        if (conflict.remoteOperationId !== id || resolved.has(conflict.id)) continue;
+        resolved.set(conflict.id, conflict);
+        unread.push(...(readCausalMetadata(conflict).remoteResolves ?? []));
+      }
+    }
+    for (const conflict of pending) {
+      const remote = await this.database.syncInbox.get(conflict.remoteOperationId);
+      if (
+        remote?.deviceId &&
+        remote.deviceSequence &&
+        remote.deviceSequence <= (covered.get(remote.deviceId) ?? 0)
+      ) {
+        resolved.set(conflict.id, conflict);
+      }
+    }
+    const conflicts = [...resolved.values()];
+    return {
+      conflicts,
+      answersState:
+        conflicts.some((conflict) => step.resolves.includes(conflict.remoteOperationId)) &&
+        (!current?.lastDeviceId ||
+          current.lastDeviceSequence <= (covered.get(current.lastDeviceId) ?? 0)),
+    };
+  }
+
+  #conflictsClosedBy(
+    vaultId: string,
+    resolutionOperationId: string,
+  ): Promise<SyncConflictRecord[]> {
+    return this.database.syncConflicts
+      .where('vaultId')
+      .equals(vaultId)
+      .filter((conflict) => conflict.resolutionOperationId === resolutionOperationId)
+      .toArray();
+  }
+
+  async #newestRemoteState(
+    vaultId: string,
+    conflicts: readonly SyncConflictRecord[],
+  ): Promise<SyncEntityStateRecord | null> {
+    let newest: SyncEntityStateRecord | null = null;
+    for (const conflict of conflicts) {
+      const step = await this.#remoteStep(conflict);
+      if (step && step.origin.result.entityVersion > (newest?.entityVersion ?? 0)) {
+        newest = remoteStepState(vaultId, step, conflict.detectedAt);
+      }
+    }
+    return newest;
+  }
+
+  async #remoteStep(conflict: SyncConflictRecord): Promise<RemoteStep | null> {
+    const { remoteOrigin, remotePrecondition, remoteResolves } = readCausalMetadata(conflict);
+    const proposal = readRemoteProposal(conflict);
+    const base = {
+      ...proposal,
+      operationId: conflict.remoteOperationId,
+      resolves: remoteResolves ?? [],
+    };
+    if (remoteOrigin) return { ...base, origin: remoteOrigin };
+    // Conflicts recorded by older versions did not keep the resulting state.
+    const inbox = await this.database.syncInbox.get(conflict.remoteOperationId);
+    if (!remotePrecondition || !inbox?.deviceId || !inbox.deviceSequence) return null;
+    const entityVersion = remotePrecondition.entityVersion + 1;
+    return {
+      ...base,
+      origin: {
+        deviceId: inbox.deviceId,
+        deviceSequence: inbox.deviceSequence,
+        lamportTime: proposal.tombstone?.lamportTime ?? 0,
+        precondition: remotePrecondition,
+        result: {
+          entityVersion,
+          stateHash: await Dexie.waitFor(
+            hashEntityState({
+              entityType: proposal.entityType,
+              entityId: proposal.entityId,
+              entityVersion,
+              value: proposal.value === null ? null : normalizeSyncJsonValue(proposal.value),
+              tombstone: proposal.tombstone,
+            }),
+          ),
+          tombstone: proposal.tombstone !== null,
+        },
       },
+    };
+  }
+
+  #remoteApplyTables() {
+    return [
+      ...financeTables(this.database),
+      this.database.syncEntityStates,
+      this.database.syncFrontier,
+      this.database.syncInbox,
+      this.database.syncOutbox,
+      this.database.syncConflicts,
+    ];
+  }
+
+  async #unsentEntities(vaultId: string): Promise<ReadonlySet<string>> {
+    const outbox = await this.database.syncOutbox.where('vaultId').equals(vaultId).toArray();
+    return new Set(outbox.map((record) => entityKey(record.entityType, record.entityId)));
+  }
+
+  /**
+   * Settles questions whose obstacle the person removed here, for example by deleting
+   * their own duplicate. Nothing has to arrive for that, so every run calls it once.
+   */
+  async mergeUnblockedConflicts(setup: LocalSyncSetup): Promise<void> {
+    const { vaultId } = setup.vault;
+    await this.database.transaction('rw', this.#remoteApplyTables(), async () => {
+      await this.#mergeUnblocked(
+        vaultId,
+        await this.#unsentEntities(vaultId),
+        this.now().toISOString(),
+      );
+    });
+  }
+
+  /**
+   * Applies conflicts whose obstacle is gone, exactly as if they had just arrived.
+   * Without this, a decision made on one device would ask the other one again.
+   */
+  async #mergeUnblocked(
+    vaultId: string,
+    unsent: ReadonlySet<string>,
+    now: string,
+  ): Promise<ReadonlySet<string>> {
+    const merged = new Set<string>();
+    for (;;) {
+      const pending = await this.database.syncConflicts
+        .where('[vaultId+resolutionState]')
+        .equals([vaultId, 'pending'])
+        .toArray();
+      let progressed = false;
+      const received = await this.database.syncInbox.bulkGet(
+        pending.map((conflict) => conflict.remoteOperationId),
+      );
+      const groups = groupPendingConflicts(
+        pending,
+        received.filter((record): record is SyncInboxRecord => record !== undefined),
+      );
+      for (const group of groups) {
+        const steps: RemoteStep[] = [];
+        for (const conflict of group.conflicts) {
+          const { remoteOrigin } = readCausalMetadata(conflict);
+          const step = remoteOrigin ? await this.#remoteStep(conflict) : null;
+          if (step) steps.push(step);
+        }
+        const complete =
+          steps.length === group.conflicts.length &&
+          !steps.some((step) => unsent.has(entityKey(step.entityType, step.entityId)));
+        if (!complete) continue;
+
+        // A change that a later decision already answers does not apply on its own.
+        const answered = new Map<string, SyncConflictRecord>();
+        for (const step of steps) {
+          for (const item of (await this.#answeredBy(vaultId, step, null)).conflicts) {
+            answered.set(item.remoteOperationId, {
+              ...item,
+              resolutionOperationId: step.operationId,
+            });
+          }
+        }
+        const remaining = steps.filter((step) => !answered.has(step.operationId));
+        const states = new Map<string, SyncEntityStateRecord>();
+        const values = new Map<string, EntityValue | null>();
+        let acceptable = true;
+        for (const step of remaining) {
+          const id = entityStateId(vaultId, step.entityType, step.entityId);
+          const current = states.get(id) ?? (await this.#localState(vaultId, step, now));
+          const { conflicts, answersState } = await this.#answeredBy(vaultId, step, current);
+          const value = values.has(id)
+            ? values.get(id)
+            : await entityTable(this.database, step.entityType).get(step.entityId);
+          const accepted = acceptRemoteStep(
+            current,
+            step,
+            answersState,
+            withSettlementOrigin(
+              remoteStepState(vaultId, step, now),
+              { state: current, value, answered: conflicts },
+              step.value,
+            ),
+          );
+          acceptable = accepted !== null;
+          if (!accepted) break;
+          states.set(id, accepted);
+          values.set(id, step.value);
+        }
+        if (!acceptable || !(await mergeFinanceChanges(this.database, remaining))) continue;
+        await this.database.syncEntityStates.bulkPut([...states.values()]);
+        for (const conflict of answered.values()) {
+          await this.database.syncConflicts.put({
+            ...conflict,
+            resolutionState: 'resolved-custom',
+            resolvedAt: now,
+          });
+        }
+        for (const conflict of group.conflicts) {
+          if (answered.has(conflict.remoteOperationId)) continue;
+          await this.database.syncConflicts.put({
+            ...conflict,
+            resolutionState: 'resolved-remote',
+            resolvedAt: now,
+            resolutionOperationId: conflict.remoteOperationId,
+          });
+          await this.database.syncInbox.update(conflict.remoteOperationId, { state: 'applied' });
+          merged.add(conflict.mutationGroupId!);
+        }
+        progressed = true;
+        break;
+      }
+      if (!progressed) return merged;
+    }
+  }
+
+  async #localState(
+    vaultId: string,
+    { entityType, entityId }: Pick<RemoteStep, 'entityType' | 'entityId'>,
+    now: string,
+  ): Promise<SyncEntityStateRecord | null> {
+    const stored = await this.database.syncEntityStates.get(
+      entityStateId(vaultId, entityType, entityId),
     );
+    if (stored) return stored;
+    const value = await entityTable(this.database, entityType).get(entityId);
+    return value ? Dexie.waitFor(stateFromValue(vaultId, entityType, entityId, value, now)) : null;
   }
 
   async recordCompletedSync(vaultId: string, acknowledgedServerCursor: number): Promise<boolean> {

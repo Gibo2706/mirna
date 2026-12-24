@@ -115,7 +115,7 @@ const seedSyntheticPlan = async (page: Page): Promise<void> => {
   ).toBeVisible();
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
-  await page.getByRole('button', { name: /Uvezi backup/ }).click();
+  await page.getByRole('button', { name: /Vrati iz rezervne kopije/ }).click();
 
   const data = createSyntheticFinanceFixtureData(defaultSyntheticFinanceFixtureInput(new Date()));
   data.accounts[0] = { ...data.accounts[0], name: PLAINTEXT_SENTINEL };
@@ -130,8 +130,8 @@ const seedSyntheticPlan = async (page: Page): Promise<void> => {
     mimeType: 'application/json',
     buffer: Buffer.from(backup),
   });
-  await expect(page.getByRole('heading', { name: 'Backup je validan' })).toBeVisible();
-  await page.getByRole('button', { name: 'Vrati backup' }).click();
+  await expect(page.getByRole('heading', { name: 'Kopija je ispravna' })).toBeVisible();
+  await page.getByRole('button', { name: 'Vrati podatke' }).click();
   await expect(page.getByLabel('Glavna navigacija')).toBeVisible();
   await dismissOfflineReady(page);
 };
@@ -470,7 +470,7 @@ const synchronizeUntilConflict = async (page: Page): Promise<void> => {
   const button = page.getByRole('button', { name: 'Sinhronizuj sada' });
   await expect(button).toBeEnabled();
   await button.click();
-  await expect(page.getByText(/Konfliktna radnja/).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Zadrži sa ovog uređaja' }).first()).toBeVisible();
   await expect(button).toBeEnabled();
   expect((await readLocalSyncSecurityView(page)).syncBlockReason).toBeUndefined();
 };
@@ -1349,9 +1349,11 @@ test('Phase 3: two devices merge operations, resolve conflicts, renew, rotate, r
   await desktopContext.setOffline(false);
   await synchronizeUntilConflict(desktop);
   await assertSyncWidths(desktop, 'Ekran za eksplicitnu rezoluciju konflikta');
-  await desktop.getByRole('button', { name: 'Prihvati predlog drugog uređaja' }).click();
-  await desktop.getByRole('button', { name: 'Potvrdi rezoluciju' }).click();
-  await expect(desktop.getByText(/Konfliktna radnja/)).toHaveCount(0);
+  await desktop.getByRole('button', { name: 'Preuzmi sa drugog uređaja' }).click();
+  await desktop.getByRole('button', { name: 'Preuzmi', exact: true }).click();
+  // The open dialog hides the list behind it, so wait until the decision is saved.
+  await expect(desktop.getByRole('alertdialog')).toHaveCount(0);
+  await expect(desktop.getByRole('button', { name: 'Zadrži sa ovog uređaja' })).toHaveCount(0);
   await synchronizeSuccessfully(desktop);
   await synchronizeSuccessfully(phone);
   performanceTimingsMs.conflictDetectionResolutionAndMerge = Math.round(

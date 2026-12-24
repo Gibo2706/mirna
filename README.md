@@ -2,121 +2,87 @@
 
 English | [Srpski](README.sr-Latn.md)
 
-Mirna is a calm, local-first personal finance PWA for planning what should happen, recording
-what actually happened, and seeing what comes next.
+Mirna is a personal finance web app (PWA) that shows how much you can still spend this month,
+for people who plan and record their own money, mostly on a phone.
+
+**[Try it: mirna-finansije.vercel.app](https://mirna-finansije.vercel.app)** (interface in Serbian
+Latin; the demo may trail the repository while a release is being prepared)
 
 [![CI](https://github.com/Gibo2706/mirna/actions/workflows/ci.yml/badge.svg)](https://github.com/Gibo2706/mirna/actions)
 ![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-2f7d64?style=flat-square)
-![Node 22](https://img.shields.io/badge/node-22-2f7d64?style=flat-square)
-![Offline PWA](https://img.shields.io/badge/PWA-offline-2f7d64?style=flat-square)
-![Local-first](https://img.shields.io/badge/data-local--first-2f7d64?style=flat-square)
 
-[Live demo](https://mirna-finansije.vercel.app) ·
-[Source](https://github.com/Gibo2706/mirna) ·
-[Documentation](#project-documentation) ·
-[Report an issue](https://github.com/Gibo2706/mirna/issues)
+![The Mirna home screen with the safe-to-spend amount next to the month-by-month forecast, using synthetic data.](docs/assets/readme/mirna-hero.png)
 
-![Mirna home and forecast screens with synthetic financial data in a restrained graphite and mint composition.](docs/assets/readme/mirna-hero.png)
-
-## Why Mirna
-
-- **Plan and actual activity stay separate.** A budget is an intention; only a ledger entry
-  changes an account.
-- **The forecast shows where the plan becomes tight.** It projects known income, commitments,
-  budgets, goals, debts, and one-off events without inventing financial advice.
-- **Financial records remain local-first.** The normal workflow needs no account, bank
-  connection, or analytics service; optional sync sends only end-to-end encrypted content.
-
-## See Mirna in action
-
-![Three real Mirna screens showing monthly planning, the current safe-to-spend view, and a deterministic forecast with synthetic data.](docs/assets/readme/product-overview.png)
-
-### Goals stay connected to real accounts
-
-Savings goals use dedicated accounts and transfers, so protected money is not presented as
-available spending money.
-
-<img src="docs/assets/readme/goals-light.png" width="390" alt="Mirna goals screen showing a synthetic emergency reserve and its monthly contribution." />
-
-### AI assistance stops at the planning boundary
-
-Mirna prepares and reviews structured planning changes locally. It does not connect to an AI
-provider or allow imported planning data to create ledger history.
-
-<img src="docs/assets/readme/ai-plan-bridge-light.png" width="390" alt="Mirna AI Plan Bridge screen showing local Blueprint and Patch workflows without a direct AI connection." />
+All screenshots use synthetic data.
 
 ## What it does
 
-- **Plan the month:** recurring income, fixed commitments, variable budgets, debts, savings
-  contributions, planned events, and salary scenarios.
-- **Record reality:** auditable income and expenses, transfers, quick-entry presets, event
-  payments, and plan-versus-actual views.
-- **Protect future money:** reserve and sinking-fund goals backed by protected accounts, with
-  deterministic progress and lifecycle rules.
-- **Look ahead:** a twelve-month forecast that keeps historical transactions unchanged and makes
-  pressure points visible.
-- **Move data deliberately:** validated JSON backup schema v3, atomic restore, CSV export, and
-  readable Markdown summaries.
-- **Work offline:** an installable PWA application shell that continues to support local features
-  after the first successful production load.
-- **Bridge an existing plan:** Blueprint v1 for a new installation and allowlisted Patch v1
-  changes for an existing plan.
+- **Safe to spend.** Starts from the money in your spendable accounts and subtracts what is still
+  to be paid or set aside: earlier unpaid items, this month's bills, budgets, events, savings
+  contributions and debt installments. Protected savings are not counted as spendable.
+- **Plan versus actual.** Recurring income, fixed commitments, variable budgets, debts, savings and
+  one-off events form the plan. Only a recorded entry changes an account, and a transfer between
+  your accounts is never income or expense.
+- **Where the money went.** Expenses by category for the month, compared with the same days of the
+  previous month.
+- **Search and repeat.** Find entries by description, note, account, category or amount, with or
+  without diacritics; filter by type, account, category and month; repeat a manual entry.
+- **Goals.** Reserve and sinking-fund goals, each backed by its own protected account.
+- **Forecast.** A twelve-month projection from current balances and the saved plan, with salary
+  scenarios. It does not change recorded history and is not financial advice.
+- **Offline.** Installable, and local features keep working after the first successful load.
+- **Backups and export.** JSON backup with a validated, all-or-nothing restore, a reminder when the
+  backup is missing or old, CSV export of transactions and a readable Markdown summary.
 
-## Local-first by design
+<p>
+  <img src="docs/assets/readme/where-money-went-light.png" width="270" alt="Expenses by category for the month, compared with the same days of the previous month." />
+  <img src="docs/assets/readme/history-light.png" width="270" alt="Transaction history filtered to this month's expenses, with a total." />
+  <img src="docs/assets/readme/goals-light.png" width="270" alt="Two savings goals with their progress and this month's contributions." />
+</p>
 
-Mirna stores financial data in IndexedDB for the current browser origin. The stable application
-has no application account, analytics, or bank integration. Exports happen only when requested.
+### Bringing in a plan
 
-Mirna 2.4.1 includes optional, accountless, end-to-end encrypted sync. The browser encrypts
-finance snapshots and operations before sending them. The service can store ciphertext and
-operational metadata, but it does not receive the vault master key, recovery root, device private
-keys, or readable finance content. While the enabled app is open, one global runtime synchronizes
-on cold start, local changes, reconnect and stale foreground resume; it does not claim periodic
-execution after the OS kills the PWA process. Sync has not completed an independent security
-review, so keep a separate JSON backup and recovery code. See the
-[sync architecture](docs/SYNC-ARCHITECTURE.md), [protocol](docs/SYNC-PROTOCOL.md),
-[recovery guide](docs/SYNC-RECOVERY.md), and [security model](docs/SYNC-SECURITY-MODEL.md).
+**Blueprint** describes a complete plan for a new or empty installation, and **Patch** proposes a
+restricted set of changes to an existing one. You can prepare either with an AI assistant of your
+choice: Mirna has no AI API or provider SDK, and you control every copy, paste, review and import.
+Neither format can change existing balances or add transactions. See
+[AI Plan Bridge](docs/AI-PLAN-BRIDGE.md).
+
+## Limits
+
+- The interface is in Serbian Latin only.
+- Amounts are whole Serbian dinars (RSD) only.
+- There is no bank connection; you record entries yourself.
+- Encrypted sync has not had an independent security audit.
+
+## Privacy
+
+Records are stored in IndexedDB in your browser. There is no application account, analytics or bank
+integration. Mirna does not add its own encryption to local data, so anyone with access to the
+unlocked browser profile or device may be able to read it.
+
+Sync between devices is optional, accountless and end-to-end encrypted, and exists only where a
+deployment enables it. The browser encrypts finance snapshots and operations before sending them.
+The service stores ciphertext and operational metadata; it does not receive the vault master key,
+recovery root, device private keys or readable finance content. Setting up, pairing and recovering
+use a Cloudflare Turnstile bot check. Sync runs while the app is open (on start, after local
+changes, on reconnect and on return to the foreground), not after the operating system closes it.
+It has not completed an independent security review, so keep a separate JSON backup and your
+recovery code. Details: [architecture](docs/SYNC-ARCHITECTURE.md),
+[protocol](docs/SYNC-PROTOCOL.md), [recovery](docs/SYNC-RECOVERY.md) and
+[sync security model](docs/SYNC-SECURITY-MODEL.md).
 
 > **Keep a separate backup.** Browser data can be cleared by profile changes, storage cleanup,
-> operating-system actions, or PWA removal. JSON, CSV, and Markdown exports are plaintext and
-> should be stored accordingly.
+> operating-system actions or PWA removal. JSON, CSV and Markdown exports are plaintext and should
+> be stored accordingly.
 
-Read [PRIVACY.md](PRIVACY.md) and the
-[security model](docs/SECURITY-MODEL.md) before using Mirna with sensitive information.
-
-## Financial model
-
-| Concept               | Meaning in Mirna                                                     |
-| --------------------- | -------------------------------------------------------------------- |
-| **Plan**              | Expected income, commitments, budgets, goals, debts, and events.     |
-| **Actual**            | Ledger entries that really changed an account.                       |
-| **Remaining**         | The unpaid or unspent part of the current plan.                      |
-| **Transfers**         | Movement between accounts; never income or expense.                  |
-| **Protected savings** | Cash excluded from safe-to-spend calculations.                       |
-| **Forecast**          | A deterministic projection from current balances and the saved plan. |
-
-The authoritative rules live in
-[docs/FINANCIAL-INVARIANTS.md](docs/FINANCIAL-INVARIANTS.md).
-
-## AI Plan Bridge
-
-Mirna has no direct AI API or provider SDK. **Blueprint** describes a complete plan for a new or
-empty installation. **Patch** proposes a restricted set of changes to an existing plan. The user
-controls every copy, paste, review, and import step.
-
-Neither format can silently alter existing balances or inject ledger transactions. See
-[docs/AI-PLAN-BRIDGE.md](docs/AI-PLAN-BRIDGE.md).
-
-## Try it
-
-Open the [live demo](https://mirna-finansije.vercel.app). The current application interface is
-Serbian Latin. The demo may trail the repository while a release is being prepared.
-
-Mirna is a planning tool, not financial advice. Review the plan and keep a recoverable backup.
+Read [PRIVACY.md](PRIVACY.md) and the [security model](docs/SECURITY-MODEL.md) before using Mirna
+with sensitive information.
 
 ## Development
 
-Mirna requires Node 22 and uses the committed npm lockfile.
+Node 22 and the committed npm lockfile. React 19, strict TypeScript, Vite, Tailwind CSS 4,
+Dexie/IndexedDB, Zod, Recharts, Workbox, Vitest and Playwright.
 
 ```bash
 nvm use
@@ -124,10 +90,7 @@ npm ci
 npm run dev
 ```
 
-The main stack is React 19, strict TypeScript, Vite 8, Tailwind CSS 4,
-Dexie/IndexedDB, Zod, Recharts, Workbox, Vitest, and Playwright.
-
-## Quality
+Checks:
 
 ```bash
 npm run public:check
@@ -140,46 +103,41 @@ npm audit --audit-level=high
 npm audit --omit=dev --audit-level=high
 ```
 
-Documentation visuals are reproducible from a frozen synthetic fixture:
-
-```bash
-npm run docs:assets
-```
+Screenshots are reproducible from a frozen synthetic fixture with `npm run docs:assets`.
 
 ## Project documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
-- [Financial invariants](docs/FINANCIAL-INVARIANTS.md)
+- [Financial invariants](docs/FINANCIAL-INVARIANTS.md), the authoritative money rules
 - [Security model](docs/SECURITY-MODEL.md)
 - [AI Plan Bridge](docs/AI-PLAN-BRIDGE.md)
 - [Encrypted sync architecture](docs/SYNC-ARCHITECTURE.md)
 - [Encrypted sync protocol](docs/SYNC-PROTOCOL.md)
 - [Encrypted sync performance](docs/SYNC-PERFORMANCE.md)
 - [Privacy](PRIVACY.md)
+- [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 
 ## Contributing
 
-Issues, feature ideas, design discussion, and synthetic reproductions are welcome.
-No contributor agreement is active yet, so external code and documentation changes are not
-merged until contributor terms are finalized. Read [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues, feature ideas, design discussion and synthetic reproductions are welcome. No contributor
+agreement is active yet, so external code and documentation changes are not merged until
+contributor terms are finalized. Read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 
-Do not publish vulnerability details or real financial records. Follow
-[SECURITY.md](SECURITY.md) and use
-[GitHub Security](https://github.com/Gibo2706/mirna/security) once private vulnerability
+Do not publish vulnerability details or real financial records. Follow [SECURITY.md](SECURITY.md)
+and use [GitHub Security](https://github.com/Gibo2706/mirna/security) once private vulnerability
 reporting is enabled.
 
 ## License
 
-Mirna is licensed under the
-[GNU Affero General Public License version 3 only](LICENSE) (`AGPL-3.0-only`).
-Commercial use is permitted subject to the license. Third-party components remain under their
-own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Mirna is licensed under the [GNU Affero General Public License version 3 only](LICENSE)
+(`AGPL-3.0-only`). Commercial use is permitted subject to the license. Third-party components remain
+under their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Copyright attribution is in [COPYRIGHT](COPYRIGHT). The source license does not grant permission
-to present a modified build as an official Mirna release; see [TRADEMARKS.md](TRADEMARKS.md).
+Copyright attribution is in [COPYRIGHT](COPYRIGHT). The source license does not grant permission to
+present a modified build as an official Mirna release; see [TRADEMARKS.md](TRADEMARKS.md).
 
 ## Author
 

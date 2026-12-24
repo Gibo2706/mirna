@@ -20,6 +20,7 @@ import {
 import { Link } from 'react-router';
 import type { FinanceSnapshot } from '@/domain/types';
 import { PageHeader } from '@/components/PageHeader';
+import { backupAge } from '@/features/export/backupAge';
 
 const Row = ({
   to,
@@ -43,9 +44,8 @@ const Row = ({
 );
 
 const backupDetail = (lastBackupAt?: string): string => {
-  if (!lastBackupAt) return 'Napravite backup';
-  const age = Math.floor((Date.now() - new Date(lastBackupAt).getTime()) / 86_400_000);
-  return age <= 7 ? 'Backup je svež' : `Star ${age} dana`;
+  const age = backupAge(lastBackupAt);
+  return age ? `Kopija: ${age.label}` : 'Napravite kopiju';
 };
 
 export const MorePage = ({
@@ -140,15 +140,10 @@ export const MorePage = ({
             <Row
               to="/more/data"
               icon={Database}
-              label="Backup, uvoz i izvoz"
+              label="Rezervna kopija i podaci"
               detail={backupDetail(snapshot.settingsRecord.lastBackupAt)}
             />
-            <Row
-              to="/more/ai-plan"
-              icon={WandSparkles}
-              label="AI pomoć za plan"
-              detail="Lokalni prenos"
-            />
+            <Row to="/more/ai-plan" icon={WandSparkles} label="AI pomoć za plan" />
           </div>
         </section>
         <section>
@@ -160,7 +155,7 @@ export const MorePage = ({
               label="Izgled"
               detail={
                 snapshot.settingsRecord.appearance === 'system'
-                  ? 'Sistemski'
+                  ? 'Automatski'
                   : snapshot.settingsRecord.appearance === 'dark'
                     ? 'Tamni'
                     : 'Svetli'

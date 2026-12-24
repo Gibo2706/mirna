@@ -22,11 +22,13 @@ const commandTypeSchema = z.enum(SYNC_OPERATION_COMMAND_TYPES);
 
 export const MIRNA_SYNC_LOCAL_MUTATION_EVENT = 'mirna:sync-local-mutation';
 
+export const MAX_SYNC_MUTATION_GROUP_SIZE = 1_000;
+
 const syncMutationIntentSchema = z.strictObject({
   type: z.literal('mirna-sync-mutation-intent-v1'),
   mutationGroupId: z.string().regex(/^[A-Za-z0-9_-]{22}$/u),
   mutationGroupIndex: z.number().int().nonnegative(),
-  mutationGroupSize: z.number().int().positive().max(1_000),
+  mutationGroupSize: z.number().int().positive().max(MAX_SYNC_MUTATION_GROUP_SIZE),
   entityType: entityTypeSchema,
   entityId: z.string().min(1).max(256),
   commandType: commandTypeSchema,
@@ -210,6 +212,10 @@ export class SyncMutationAudit {
       value,
     });
     return Promise.resolve(operationId);
+  }
+
+  get pendingCount(): number {
+    return this.#pending.length;
   }
 
   async finalize(): Promise<boolean> {

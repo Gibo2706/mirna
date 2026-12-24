@@ -12,6 +12,7 @@ import {
   SYNC_CHECKPOINT_RECORD_ID,
   SYNC_METADATA_RECORD_ID,
   type LocalSyncSetup,
+  type SyncInboxRecord,
   type SyncMetadataRecord,
 } from './records';
 import type { SnapshotCausalFrontierV1 } from '@/domain/sync/snapshot';
@@ -78,6 +79,10 @@ const storedSnapshotEntityState = (
   lastLamportTime: state.lastLamportTime,
   updatedAt,
 });
+
+/** Once no conflict is pending, a conflicted operation was answered by a later decision. */
+const isProcessed = (record: SyncInboxRecord | undefined): boolean =>
+  record?.state === 'applied' || record?.state === 'conflicted';
 
 export class SyncSnapshotRepository {
   constructor(private readonly database: FinanceDatabase = db) {}
@@ -498,10 +503,7 @@ export class SyncSnapshotRepository {
             .where('[vaultId+deviceId+deviceSequence]')
             .equals([setup.vault.vaultId, device.deviceId, device.deviceSequence])
             .first();
-          if (
-            referenced?.operationHash !== device.lastOperationHash ||
-            referenced.state !== 'applied'
-          ) {
+          if (referenced?.operationHash !== device.lastOperationHash || !isProcessed(referenced)) {
             return false;
           }
         }
@@ -519,7 +521,7 @@ export class SyncSnapshotRepository {
           }
           if (state.lastOperationId) {
             const accepted = await this.database.syncInbox.get(state.lastOperationId);
-            if (accepted?.state !== 'applied') return false;
+            if (!isProcessed(accepted)) return false;
           }
         }
 

@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { CalendarClock, CircleCheck, MoreVertical, Plus, Trash2 } from 'lucide-react';
+import { CalendarClock, MoreVertical, Plus, Trash2 } from 'lucide-react';
 import type { FinanceSnapshot, PlannedEvent } from '@/domain/types';
 import { deletePlannedEvent, savePlannedEvent } from '@/db/commands';
 import { createId } from '@/lib/id';
 import { formatDate, todayIso } from '@/lib/dates';
-import { parseIntegerInput } from '@/lib/format';
+import { formatRsd, parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -40,6 +40,10 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const events = [...snapshot.plannedEvents].sort((left, right) =>
     left.date.localeCompare(right.date),
   );
+  /** What was really paid, or the plan while nothing is. */
+  const amount = (event: PlannedEvent) =>
+    snapshot.transactions.find(({ id }) => id === event.paidTransactionId)?.amount ??
+    event.plannedAmount;
   const categoryName = (event: PlannedEvent) =>
     snapshot.categories.find((category) => category.id === event.categoryId)?.name ?? '—';
   const accountName = (event: PlannedEvent) =>
@@ -58,12 +62,13 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   return (
     <SettingsLayout
       title="Planirani događaji"
-      description="Jednokratni troškovi koji dolaze. Status i radnje su odvojeni da plan ostane jasan."
+      description="Jednokratni troškovi koji vas čekaju."
       action={
         <Button
-          onClick={() =>
-            setEditing(newEvent(snapshot.settingsRecord.defaultAccountId, categories[0]?.id))
-          }
+          onClick={() => {
+            setEditing(newEvent(snapshot.settingsRecord.defaultAccountId, categories[0]?.id));
+            setError('');
+          }}
           aria-label="Novi planirani događaj"
         >
           <Plus size={18} /> Novi događaj
@@ -76,30 +81,15 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         </p>
       ) : null}
       {events.length ? (
-        <div className="-mx-4 divide-y border-y bg-surface sm:mx-0 sm:rounded-card sm:border">
+        <div className="divide-y border-y">
           {events.map((event) => {
             const eventStatus = status(event);
             return (
               <div
                 key={event.id}
-                className="grid grid-cols-[2.5rem_minmax(0,1fr)_2.75rem] items-start gap-3 px-4 py-4"
+                className="grid grid-cols-[minmax(0,1fr)_2.75rem] items-start gap-2 py-4"
                 data-testid="planned-event-row"
               >
-                <span
-                  className={`grid size-10 place-items-center rounded-xl ${
-                    event.paidTransactionId
-                      ? 'bg-accent-soft text-accent'
-                      : eventStatus.label === 'Kasni'
-                        ? 'bg-warning-soft text-warning'
-                        : 'bg-surface-2 text-muted'
-                  }`}
-                >
-                  {event.paidTransactionId ? (
-                    <CircleCheck size={19} />
-                  ) : (
-                    <CalendarClock size={19} />
-                  )}
-                </span>
                 <button
                   className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-left"
                   onClick={() => setDetails(event)}
@@ -113,12 +103,15 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                     {event.title}
                   </span>
                   <MoneyValue
-                    value={event.plannedAmount}
+                    value={amount(event)}
                     className="self-start text-sm font-extrabold"
                     data-testid="planned-event-amount"
                   />
                   <span className="min-w-0 break-words text-xs leading-5 text-muted">
                     {formatDate(event.date)} · {categoryName(event)}
+                    {amount(event) !== event.plannedAmount
+                      ? ` · Planirano ${formatRsd(event.plannedAmount)}`
+                      : ''}
                   </span>
                   <StatusBadge
                     tone={eventStatus.tone}
@@ -153,13 +146,15 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         open={Boolean(details)}
         onOpenChange={(open) => !open && setDetails(null)}
         title={details?.title ?? 'Detalji događaja'}
-        description="Plan, status i dostupne radnje na jednom mestu."
       >
         {details ? (
           <div>
-            <MoneyValue value={details.plannedAmount} className="text-3xl font-extrabold" />
+            <MoneyValue value={amount(details)} className="text-3xl font-extrabold" />
             <div className="mt-5">
               <dl>
+                {amount(details) !== details.plannedAmount ? (
+                  <InfoRow label="Planirano" value={formatRsd(details.plannedAmount)} />
+                ) : null}
                 <InfoRow label="Datum" value={formatDate(details.date)} />
                 <InfoRow label="Kategorija" value={categoryName(details)} />
                 <InfoRow label="Račun" value={accountName(details)} />
@@ -174,7 +169,7 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
               </dl>
             </div>
             <div className="mt-6 grid gap-2">
-              {!details.paidTransactionId && details.plannedAmount > 0 ? (
+              {!details.paidTransactionId ? (
                 <Button
                   size="lg"
                   onClick={() => {
@@ -190,6 +185,7 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 variant="secondary"
                 onClick={() => {
                   setDetails(null);
+                  setError('');
                   setEditing(details);
                 }}
               >
@@ -312,7 +308,7 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             </Field>
             {editing.paidTransactionId ? (
               <p className="rounded-xl bg-accent-soft p-3 text-sm">
-                Plaćeni događaj se menja kroz povezanu transakciju.
+                Događaj je plaćen. Izmene unesite u njegovoj transakciji.
               </p>
             ) : (
               <Button
@@ -346,9 +342,9 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
         title="Obrisati događaj?"
-        description="Za plaćeni događaj prvo obrišite povezanu stvarnu transakciju. Neplaćeni plan može se bezbedno obrisati."
+        description="Briše se samo iz plana. Ako je događaj već plaćen, prvo obrišite njegovu transakciju."
         danger
-        confirmLabel="Obriši"
+        confirmLabel="Obriši događaj"
         onConfirm={async () => {
           if (!deleting) return;
           try {

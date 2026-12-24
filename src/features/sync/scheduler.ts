@@ -7,6 +7,8 @@ export const FOREGROUND_RESUME_STALE_MS = 2 * 60_000;
 export const LAST_SUCCESS_STALE_MS = 5 * 60_000;
 export const LOCAL_MUTATION_DEBOUNCE_MS = 3_000;
 export const MIN_AUTO_SYNC_GAP_MS = 30_000;
+/** After a failed run the returning network allows a new attempt this soon. */
+export const RECONNECT_GAP_MS = 5_000;
 export const OFFLINE_RECHECK_MS = 10_000;
 export const BUDGET_BACKOFF_MS = 6 * 60 * 60 * 1_000;
 
@@ -95,6 +97,16 @@ export const useSnapshotSyncScheduler = (input: {
     const budgetPauseKey = `mirna:sync-budget-pause:${vaultId}`;
     const storedPause = Number(window.localStorage.getItem(budgetPauseKey));
     let nextAllowedAt = Number.isFinite(storedPause) && storedPause > Date.now() ? storedPause : 0;
+    let servicePaused = nextAllowedAt > 0;
+    let lastRunFailed = false;
+    let networkReturned = false;
+
+    // A backoff earned without a network says nothing once the network is back.
+    // A pause requested by the service always stays in force.
+    const earliestStart = (): number =>
+      networkReturned && lastRunFailed && !servicePaused
+        ? lastStartedAt + RECONNECT_GAP_MS
+        : Math.max(nextAllowedAt, lastStartedAt + MIN_AUTO_SYNC_GAP_MS);
 
     const clearTriggerTimer = (): void => {
       if (triggerTimer !== undefined) window.clearTimeout(triggerTimer);
@@ -126,7 +138,7 @@ export const useSnapshotSyncScheduler = (input: {
       const dueAt =
         navigator.onLine === false
           ? now + OFFLINE_RECHECK_MS
-          : Math.max(now + delay, nextAllowedAt, lastStartedAt + MIN_AUTO_SYNC_GAP_MS);
+          : Math.max(now + delay, earliestStart());
       if (triggerTimer !== undefined && triggerTimerDueAt <= dueAt) return;
       clearTriggerTimer();
       triggerTimerDueAt = dueAt;
@@ -149,7 +161,7 @@ export const useSnapshotSyncScheduler = (input: {
       }
 
       const now = Date.now();
-      if (now < nextAllowedAt || now - lastStartedAt < MIN_AUTO_SYNC_GAP_MS) {
+      if (now < earliestStart()) {
         schedulePending();
         return;
       }
@@ -157,6 +169,7 @@ export const useSnapshotSyncScheduler = (input: {
       const trigger = pendingTrigger;
       pendingTrigger = undefined;
       lastStartedAt = now;
+      networkReturned = false;
       inFlight = true;
       onActivity?.({ kind: 'started', trigger });
 
@@ -164,6 +177,8 @@ export const useSnapshotSyncScheduler = (input: {
         await synchronize(trigger);
         failedAttempts = 0;
         nextAllowedAt = 0;
+        servicePaused = false;
+        lastRunFailed = false;
         try {
           window.localStorage.removeItem(budgetPauseKey);
         } catch {
@@ -176,6 +191,8 @@ export const useSnapshotSyncScheduler = (input: {
           ? BUDGET_BACKOFF_MS
           : RETRY_BACKOFF_MS[Math.min(failedAttempts, RETRY_BACKOFF_MS.length - 1)];
         nextAllowedAt = Date.now() + withJitter(retryDelay);
+        servicePaused = serviceLimit;
+        lastRunFailed = true;
         if (serviceLimit) {
           try {
             window.localStorage.setItem(budgetPauseKey, String(nextAllowedAt));
@@ -199,6 +216,7 @@ export const useSnapshotSyncScheduler = (input: {
 
     const localMutation = (): void => requestRun('local-mutation', LOCAL_MUTATION_DEBOUNCE_MS);
     const online = (): void => {
+      networkReturned = true;
       networkReturnedWhileHidden = document.visibilityState === 'hidden';
       requestRun('network-returned');
     };

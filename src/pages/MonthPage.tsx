@@ -21,13 +21,15 @@ import { TransactionSummary } from '@/features/transactions/TransactionSummary';
 import { useToast } from '@/components/ToastProvider';
 import { Field, Input, Select, Textarea } from '@/components/ui/Field';
 import { Sheet } from '@/components/ui/Sheet';
+import { CategoryInsightsSection } from '@/features/insights/CategoryInsightsSection';
 import { CommitmentPaymentSheet } from '@/features/commitments/CommitmentPaymentSheet';
 import { EventPaymentSheet } from '@/features/events/EventPaymentSheet';
 import { MoneyValue } from '@/components/ui/MoneyValue';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 
 export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
-  const liveCurrentMonth = currentMonthKey(useCurrentDate());
+  const currentDate = useCurrentDate();
+  const liveCurrentMonth = currentMonthKey(currentDate);
   const [month, setMonth] = useState(liveCurrentMonth);
   const previousCurrentMonth = useRef(liveCurrentMonth);
   const { success } = useToast();
@@ -62,6 +64,10 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   });
   const receipts = new Map(snapshot.transactions.map((item) => [item.id, item]));
   const accountsById = new Map(snapshot.accounts.map((account) => [account.id, account]));
+  // A plan may still name an archived account. Money can only arrive on an active one.
+  const receivedAccount = accountsById.get(receivedAccountId);
+  const activeReceivedAccountId =
+    receivedAccount && !receivedAccount.archived ? receivedAccountId : '';
   const incomeOccurrences = getAllPlannedIncomeOccurrences(
     snapshot.plannedIncomes,
     month,
@@ -145,7 +151,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         month: receivingIncome.month,
         receivedDate,
         amount: receivedAmount,
-        accountId: receivedAccountId,
+        accountId: activeReceivedAccountId,
         notes: receivedNote,
       });
       setReceivingIncome(null);
@@ -183,7 +189,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
           <label className="relative flex min-h-11 flex-1 items-center justify-center rounded-lg text-sm font-bold capitalize focus-within:outline-2 focus-within:outline-accent">
             {formatMonth(month)}
             <input
-              className="absolute inset-0 h-full w-full min-w-0 cursor-pointer opacity-0"
+              className="absolute inset-0 h-full w-full min-w-0 cursor-pointer text-base opacity-0"
               type="month"
               value={month}
               onChange={(event) => {
@@ -289,6 +295,17 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_1fr] lg:gap-12">
         <section className="section-stack">
+          {hasPlan || recent.length ? (
+            <CategoryInsightsSection
+              key={month}
+              transactions={snapshot.transactions}
+              categories={snapshot.categories}
+              accounts={accountsById}
+              month={month}
+              today={format(currentDate, 'yyyy-MM-dd')}
+            />
+          ) : null}
+
           <section className="min-w-0">
             <div className="pb-3">
               <p className="text-sm font-semibold text-muted">Planirani prihod</p>
@@ -489,6 +506,9 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
           <section className="min-w-0">
             <div className="mb-4">
               <h2 className="text-lg font-bold">Budžeti po kategorijama</h2>
+              <p className="mt-1 text-sm leading-6 text-muted">
+                Koliko je ostalo od plana. Plaćene obaveze, događaji i dugovi se ovde ne računaju.
+              </p>
             </div>
             <div className="grid gap-5">
               {budgets.map(({ budget, progress }) => (
@@ -548,6 +568,8 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             <div className="divide-y border-t">
               {events.map((event) => {
                 const overdue = !event.paidTransactionId && event.date < todayIso();
+                const amount =
+                  receipts.get(event.paidTransactionId ?? '')?.amount ?? event.plannedAmount;
                 return (
                   <div
                     key={event.id}
@@ -562,6 +584,11 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                     <div className="min-w-0 flex-1">
                       <p className="line-clamp-2 break-words text-sm font-bold">{event.title}</p>
                       <p className="mt-1 text-xs text-muted">{formatDate(event.date)}</p>
+                      {amount !== event.plannedAmount ? (
+                        <p className="mt-1 text-xs text-muted">
+                          Planirano {formatRsd(event.plannedAmount)}
+                        </p>
+                      ) : null}
                       <StatusBadge
                         className="mt-2"
                         tone={
@@ -572,12 +599,11 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                       </StatusBadge>
                     </div>
                     <div className="grid justify-items-end gap-2">
-                      <MoneyValue value={event.plannedAmount} className="text-sm" />
+                      <MoneyValue value={amount} className="text-sm" />
                       {!event.paidTransactionId ? (
                         <Button
                           size="icon"
                           variant="ghost"
-                          disabled={event.plannedAmount <= 0}
                           onClick={() => void payEvent(event.id)}
                           aria-label={`Označi kao plaćeno: ${event.title}`}
                         >
@@ -668,11 +694,19 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   onChange={(event) => setReceivedDate(event.target.value)}
                 />
               </Field>
-              <Field label="Račun">
+              <Field
+                label="Račun"
+                hint={
+                  receivedAccount?.archived
+                    ? `Račun „${receivedAccount.name}” iz plana je arhiviran. Izaberite gde je novac stigao.`
+                    : undefined
+                }
+              >
                 <Select
-                  value={receivedAccountId}
+                  value={activeReceivedAccountId}
                   onChange={(event) => setReceivedAccountId(event.target.value)}
                 >
+                  {!activeReceivedAccountId ? <option value="">Izaberite račun</option> : null}
                   {snapshot.accounts
                     .filter((account) => !account.archived)
                     .map((account) => (
@@ -712,7 +746,7 @@ export const MonthPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 incomeSaving ||
                 receivedAmount <= 0 ||
                 !receivedDate ||
-                !receivedAccountId ||
+                !activeReceivedAccountId ||
                 (receivingIncome.month > liveCurrentMonth && !futureIncomeConfirmed)
               }
             >

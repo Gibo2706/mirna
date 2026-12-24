@@ -6,7 +6,6 @@ import { createId } from '@/lib/id';
 import { todayIso } from '@/lib/dates';
 import { formatRsd, parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, Input, Select, Textarea } from '@/components/ui/Field';
@@ -59,39 +58,32 @@ export const PlannedIncomeManager = ({ snapshot }: { snapshot: FinanceSnapshot }
   return (
     <SettingsLayout
       title="Planirani prihodi"
-      description="Stvarni plan plate i drugih ponavljajućih prihoda. Scenariji plate ostaju samo pretpostavke prognoze."
+      description="Plata i drugi prihodi koje redovno očekujete."
       action={
-        <Button onClick={openNew} aria-label="Novi planirani prihod">
+        <Button onClick={openNew}>
           <Plus size={18} /> Novi planirani prihod
         </Button>
       }
     >
       {values.length ? (
-        <Card className="divide-y p-0">
+        <div className="divide-y border-y">
           {values.map((plannedIncome) => (
-            <div key={plannedIncome.id} className="flex items-center gap-3 p-4">
-              <span className="grid size-11 place-items-center rounded-2xl bg-accent-soft text-accent">
-                <BanknoteArrowDown size={20} />
-              </span>
+            <div key={plannedIncome.id} className="flex items-center gap-3 py-3">
               <div className="min-w-0 flex-1">
-                <p className="font-bold">
-                  {plannedIncome.name}
-                  {plannedIncome.isPrimarySalary ? (
-                    <span className="ml-2 rounded-full bg-surface-2 px-2 py-1 text-[0.65rem] text-muted">
-                      primarna plata
-                    </span>
-                  ) : null}
-                </p>
-                <p className="text-xs text-muted">
-                  {formatRsd(plannedIncome.amount)} ·{' '}
+                <p className="break-words font-bold">{plannedIncome.name}</p>
+                <p className="mt-0.5 text-sm text-muted">
                   {plannedIncome.frequency === 'monthly'
-                    ? `mesečno${plannedIncome.expectedDay ? `, očekivano ${plannedIncome.expectedDay}. dana` : ''}`
+                    ? plannedIncome.expectedDay
+                      ? `Svakog ${plannedIncome.expectedDay}. u mesecu`
+                      : 'Mesečno'
                     : plannedIncome.frequency === 'weekly'
-                      ? 'nedeljno'
-                      : 'godišnje'}
+                      ? 'Nedeljno'
+                      : 'Godišnje'}
+                  {plannedIncome.isPrimarySalary ? ' · glavna plata' : ''}
                   {!plannedIncome.active ? ' · pauzirano' : ''}
                 </p>
               </div>
+              <p className="money shrink-0 font-semibold">{formatRsd(plannedIncome.amount)}</p>
               <Button
                 size="icon"
                 variant="ghost"
@@ -105,12 +97,12 @@ export const PlannedIncomeManager = ({ snapshot }: { snapshot: FinanceSnapshot }
               </Button>
             </div>
           ))}
-        </Card>
+        </div>
       ) : (
         <EmptyState
           icon={BanknoteArrowDown}
           title="Nema planiranih prihoda"
-          description="Dodajte platu ili drugi redovan prihod da bi plan i prognoza bili tačni."
+          description="Dodajte platu ili drugi redovan prihod, da biste videli tačan plan i prognozu."
           action={<Button onClick={openNew}>Dodaj prihod</Button>}
         />
       )}
@@ -119,7 +111,7 @@ export const PlannedIncomeManager = ({ snapshot }: { snapshot: FinanceSnapshot }
         open={Boolean(editing)}
         onOpenChange={(open) => !open && setEditing(null)}
         title={editing?.name ? 'Izmeni planirani prihod' : 'Novi planirani prihod'}
-        description="Evidentiranje primitka kasnije kreira jednu stvarnu prihodnu transakciju."
+        description="Ovo je samo plan. Novac se dodaje na račun tek kad ga označite kao primljen."
       >
         {editing ? (
           <form
@@ -193,7 +185,7 @@ export const PlannedIncomeManager = ({ snapshot }: { snapshot: FinanceSnapshot }
                   <option value="yearly">Godišnje</option>
                 </Select>
               </Field>
-              <Field label="Očekivani dan">
+              <Field label="Dan u mesecu">
                 <Input
                   type="number"
                   min={1}
@@ -224,7 +216,7 @@ export const PlannedIncomeManager = ({ snapshot }: { snapshot: FinanceSnapshot }
                 />
               </Field>
             </div>
-            <label className="flex min-h-12 items-center gap-3 rounded-xl bg-surface-2 p-3 text-sm">
+            <label className="flex min-h-12 items-center gap-3 rounded-xl border px-3 py-2">
               <input
                 type="checkbox"
                 checked={editing.isPrimarySalary}
@@ -232,15 +224,20 @@ export const PlannedIncomeManager = ({ snapshot }: { snapshot: FinanceSnapshot }
                   setEditing({ ...editing, isPrimarySalary: event.target.checked })
                 }
               />
-              Primarna plata koju scenario može zameniti samo u prognozi
+              <span>
+                <span className="block text-sm font-semibold">Ovo je moja glavna plata</span>
+                <span className="block text-xs text-muted">
+                  Scenariji plate u prognozi menjaju samo nju.
+                </span>
+              </span>
             </label>
-            <label className="flex min-h-12 items-center gap-3 rounded-xl bg-surface-2 p-3 text-sm">
+            <label className="flex min-h-12 items-center gap-3 rounded-xl border px-3 py-2">
               <input
                 type="checkbox"
                 checked={editing.active}
                 onChange={(event) => setEditing({ ...editing, active: event.target.checked })}
               />
-              Aktivan plan
+              <span className="text-sm font-semibold">Uključi u plan</span>
             </label>
             <Field label="Beleška">
               <Textarea
@@ -272,7 +269,7 @@ export const PlannedIncomeManager = ({ snapshot }: { snapshot: FinanceSnapshot }
                   setEditing(null);
                 }}
               >
-                <Trash2 size={17} /> Obriši ili pauziraj
+                <Trash2 size={17} /> Obriši prihod
               </Button>
             ) : null}
           </form>
@@ -282,15 +279,15 @@ export const PlannedIncomeManager = ({ snapshot }: { snapshot: FinanceSnapshot }
       <ConfirmDialog
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title="Ukloniti planirani prihod?"
-        description="Ako postoji istorija primitaka, plan će biti pauziran da bi veze ostale ispravne."
-        confirmLabel="Ukloni"
+        title={`Obrisati planirani prihod „${deleting?.name ?? ''}“?`}
+        description="Više se neće pojavljivati u planu. Ako ste ga već primali, te transakcije ostaju, a prihod se samo pauzira."
+        confirmLabel="Obriši prihod"
         danger
         onConfirm={async () => {
           if (!deleting) return;
           await deletePlannedIncome(deleting.id);
           setDeleting(null);
-          success('Planirani prihod je uklonjen ili pauziran.');
+          success('Prihod je uklonjen iz plana.');
         }}
       />
     </SettingsLayout>

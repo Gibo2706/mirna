@@ -7,6 +7,7 @@ import { db, financeTables } from '@/db/database';
 import { readRawFinanceDataInTransaction } from '@/db/finance-data';
 import { auditFinanceDataChanges, auditedFinanceTransaction } from '@/db/sync/mutation-audit';
 import { readFinanceData } from '@/db/queries';
+import { todayIso } from '@/lib/dates';
 import { createId } from '@/lib/id';
 
 export const PLAN_BLUEPRINT_VERSION = 1;
@@ -20,7 +21,7 @@ const shortText = z.string().trim().min(1).max(120);
 const notes = z.string().trim().max(2_000).optional();
 const localKey = z
   .string()
-  .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/, 'Ključ mora početi slovom i biti kratak.');
+  .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/, 'Oznaka mora početi slovom i biti kratka.');
 const isoDate = z
   .string()
   .refine((value) => isMatch(value, 'yyyy-MM-dd'), 'Datum mora biti stvarni ISO datum.');
@@ -182,7 +183,7 @@ export const planBlueprintSchema = z
           context.addIssue({
             code: 'custom',
             path: [label, index, 'key'],
-            message: `Ključ „${value.key}” se ponavlja.`,
+            message: `Oznaka „${value.key}“ se ponavlja.`,
           });
         }
         seen.add(value.key);
@@ -205,7 +206,7 @@ export const planBlueprintSchema = z
         context.addIssue({
           code: 'custom',
           path,
-          message: `Kategorija „${key}” je pogrešnog tipa.`,
+          message: `Kategorija „${key}“ je pogrešne vrste (prihod umesto troška ili obrnuto).`,
         });
       }
     };
@@ -222,7 +223,7 @@ export const planBlueprintSchema = z
       }
     });
     if (blueprint.plannedIncomes.filter((value) => value.isPrimarySalary).length > 1) {
-      context.addIssue({ code: 'custom', message: 'Može postojati samo jedna primarna plata.' });
+      context.addIssue({ code: 'custom', message: 'Samo jedan prihod može biti glavna plata.' });
     }
     blueprint.fixedCommitments.forEach((value, index) => {
       checkAccount(value.accountKey, ['fixedCommitments', index, 'accountKey']);
@@ -246,7 +247,7 @@ export const planBlueprintSchema = z
         context.addIssue({
           code: 'custom',
           path: ['goals', index, 'linkedAccountKey'],
-          message: 'Cilj mora koristiti zaštićeni štedni račun.',
+          message: 'Cilj mora imati štedni račun sa kog se ne troši.',
         });
       }
       if (
@@ -257,7 +258,7 @@ export const planBlueprintSchema = z
         context.addIssue({
           code: 'custom',
           path: ['goals', index, 'contributionEndMonth'],
-          message: 'Kraj plana doprinosa ne može biti pre početka.',
+          message: 'Kraj štednje ne može biti pre početka.',
         });
       }
     });
@@ -267,7 +268,7 @@ export const planBlueprintSchema = z
     ) {
       context.addIssue({
         code: 'custom',
-        message: 'Dva cilja ne mogu koristiti isti namenski račun.',
+        message: 'Dva cilja ne mogu da dele isti štedni račun.',
       });
     }
     blueprint.plannedEvents.forEach((value, index) => {
@@ -333,30 +334,31 @@ export function extractSingleJsonDocument(raw: string): string {
   const bytes =
     typeof TextEncoder === 'undefined' ? raw.length : new TextEncoder().encode(raw).byteLength;
   if (bytes > MAX_AI_PLAN_INPUT_BYTES) {
-    throw new Error('JSON je prevelik. Maksimalna veličina je 512 KB.');
+    throw new Error('Odgovor je prevelik. Može imati najviše 512 KB.');
   }
   const trimmed = raw.trim();
-  if (!trimmed) throw new Error('Nalepite JSON plan.');
+  if (!trimmed) throw new Error('Prvo nalepite odgovor.');
   if (!trimmed.startsWith('```')) {
     if (trimmed.includes('```')) {
-      throw new Error('Pronađeno je nejasno ili nepotpuno JSON ograđivanje.');
+      throw new Error('Oko plana ima još teksta. Nalepite samo ceo plan.');
     }
     return trimmed;
   }
 
   const firstNewline = trimmed.indexOf('\n');
-  if (firstNewline < 0) throw new Error('JSON code block nije zatvoren.');
+  if (firstNewline < 0)
+    throw new Error('Odgovor nije ceo. Kopirajte ga ponovo, od prvog do poslednjeg reda.');
   const opening = trimmed.slice(0, firstNewline).trim().toLowerCase();
   if (opening !== '```' && opening !== '```json') {
-    throw new Error('Podržan je samo jedan običan JSON code block.');
+    throw new Error('Nalepite samo jedan plan, bez drugog teksta.');
   }
   const closingStart = trimmed.lastIndexOf('\n```');
   if (closingStart <= firstNewline || trimmed.slice(closingStart + 4).trim()) {
-    throw new Error('Pronađeno je više ili nepotpuno JSON dokumenata.');
+    throw new Error('Ima više planova ili plan nije ceo. Nalepite samo jedan, ceo.');
   }
   const document = trimmed.slice(firstNewline + 1, closingStart).trim();
   if (!document || document.includes('```')) {
-    throw new Error('Pronađeno je više ili nepotpuno JSON dokumenata.');
+    throw new Error('Ima više planova ili plan nije ceo. Nalepite samo jedan, ceo.');
   }
   return document;
 }
@@ -395,12 +397,10 @@ const createPlanBlueprintPreview = (blueprint: PlanBlueprint): PlanBlueprintPrev
         ? ['Unesite trenutno stanje za svaki označeni račun pre uvoza.']
         : []),
       ...(blueprint.debts.length
-        ? ['Dugovi predstavljaju početno preostalo/originalno stanje bez istorije uplata.']
+        ? ['Dugovi se unose bez ranijih uplata. Proverite koliko je upisano da dugujete.']
         : []),
-      ...(blueprint.plannedEvents.some(
-        (value) => value.date < new Date().toISOString().slice(0, 10),
-      )
-        ? ['Plan sadrži događaj sa datumom u prošlosti. On će ostati neplaćen plan.']
+      ...(blueprint.plannedEvents.some((value) => value.date < todayIso())
+        ? ['Neki događaj ima datum koji je već prošao. Biće upisan kao neplaćen.']
         : []),
     ],
     unresolvedAccountKeys,
@@ -419,23 +419,57 @@ const createPlanBlueprintPreview = (blueprint: PlanBlueprint): PlanBlueprintPrev
   };
 };
 
+const sectionNames: Record<string, string> = {
+  accounts: 'Računi',
+  categories: 'Kategorije',
+  plannedIncomes: 'Prihodi',
+  fixedCommitments: 'Stalne obaveze',
+  variableBudgets: 'Budžeti',
+  goals: 'Ciljevi',
+  debts: 'Dugovi',
+  plannedEvents: 'Događaji',
+  salaryScenarios: 'Scenariji plate',
+  quickAddPresets: 'Prečice',
+};
+
+/** Says where the mistake is in plain words; the technical rest lets the AI fix it. */
+const describeBlueprintIssue = (issue: z.core.$ZodIssue | undefined, json: unknown): string => {
+  if (!issue) return 'Plan nije validan. Zatražite ispravljen odgovor.';
+  const [section, index] = issue.path;
+  let place = '';
+  if (typeof section === 'string' && sectionNames[section]) {
+    place = ` u delu „${sectionNames[section]}“`;
+    if (typeof index === 'number') {
+      const items = (json as Record<string, Array<Record<string, unknown> | undefined>>)[section];
+      const item = items?.[index];
+      const name = item?.name ?? item?.title ?? item?.creditor;
+      place += `, stavka ${index + 1}${typeof name === 'string' ? ` („${name}“)` : ''}`;
+    }
+  }
+  // Our own rules already explain themselves in Serbian.
+  if (issue.code === 'custom') return `Plan nije validan${place}. ${issue.message}`;
+  return `Plan nije validan${place}. Detalj za AI: ${issue.path.join('.') || 'format'} — ${issue.message}`;
+};
+
 export function parsePlanBlueprint(raw: string): PlanBlueprintPreview {
   const document = extractSingleJsonDocument(raw);
   let json: unknown;
   try {
     json = JSON.parse(document);
   } catch {
-    throw new Error('Sadržaj nije jedan validan JSON dokument.');
+    throw new Error(
+      'Odgovor nije ceo plan (jedan validan JSON). Nalepite samo ceo odgovor, bez drugog teksta.',
+    );
   }
   const forbidden = findForbiddenField(json);
   if (forbidden) {
-    throw new Error(`Blueprint ne prihvata istorijsko ili interno polje „${forbidden}”.`);
+    throw new Error(
+      `Novi plan ne prihvata ranije transakcije ni Mirnine unutrašnje podatke (polje „${forbidden}“).`,
+    );
   }
   const result = planBlueprintSchema.safeParse(json);
   if (!result.success) {
-    const issue = result.error.issues[0];
-    const path = issue?.path.join('.') || 'format';
-    throw new Error(`Plan nije validan: ${path} — ${issue?.message ?? 'greška'}`);
+    throw new Error(describeBlueprintIssue(result.error.issues[0], json));
   }
   return createPlanBlueprintPreview(result.data);
 }
@@ -480,7 +514,7 @@ export function normalizePlanBlueprint(
   const goalIds = new Map(blueprint.goals.map((value) => [value.key, createId('goal')]));
   const requireRef = (map: Map<string, string>, key: string): string => {
     const value = map.get(key);
-    if (!value) throw new Error(`Referenca „${key}” nije pronađena.`);
+    if (!value) throw new Error(`U planu nedostaje stavka sa oznakom „${key}“.`);
     return value;
   };
   const accounts = blueprint.accounts.map((value) => {
@@ -659,7 +693,7 @@ export async function importPlanBlueprint(
   const current = await readFinanceData();
   if (hasFinancialData(current)) {
     throw new Error(
-      'Blueprint je namenjen praznoj Mirni. Za postojeći plan koristite Predlog izmena.',
+      'Novi plan može se uneti samo u praznoj Mirni. Ako već imate podatke, izaberite „Izmeni postojeći plan“.',
     );
   }
   const data = normalizePlanBlueprint(preview.blueprint, onboardingCompleted);
@@ -667,7 +701,7 @@ export async function importPlanBlueprint(
     const previous = await readRawFinanceDataInTransaction(db);
     if (hasFinancialData(previous)) {
       throw new Error(
-        'Blueprint je namenjen praznoj Mirni. Za postojeći plan koristite Predlog izmena.',
+        'Novi plan može se uneti samo u praznoj Mirni. Ako već imate podatke, izaberite „Izmeni postojeći plan“.',
       );
     }
     await Promise.all(financeTables().map((table) => table.clear()));

@@ -8,6 +8,7 @@ import {
   LOCAL_MUTATION_DEBOUNCE_MS,
   MIN_AUTO_SYNC_GAP_MS,
   OFFLINE_RECHECK_MS,
+  RECONNECT_GAP_MS,
   VISIBLE_SYNC_INTERVAL_MS,
   useSnapshotSyncScheduler,
   type SyncSchedulerStatus,
@@ -165,6 +166,69 @@ describe('global foreground sync scheduler', () => {
     expect(synchronize).toHaveBeenCalledTimes(2);
     expect(synchronize).toHaveBeenLastCalledWith('local-mutation');
     expect(status.pendingLocalOperationCount).toBe(0);
+  });
+
+  it('does not wait out an old failure backoff once the network returns', async () => {
+    let reachable = false;
+    const synchronize = vi.fn(() =>
+      reachable ? Promise.resolve() : Promise.reject(new TypeError('Failed to fetch')),
+    );
+    render(
+      <SchedulerHarness status={{ pendingLocalOperationCount: 1 }} synchronize={synchronize} />,
+    );
+    // Fail long enough to reach the five-minute backoff.
+    for (let minute = 0; minute < 10; minute += 1) await flush(60_000);
+    const failedRuns = synchronize.mock.calls.length;
+    expect(failedRuns).toBeGreaterThanOrEqual(4);
+
+    reachable = true;
+    window.dispatchEvent(new Event('online'));
+    await flush(RECONNECT_GAP_MS);
+
+    expect(synchronize).toHaveBeenCalledTimes(failedRuns + 1);
+  });
+
+  it('retries soon when the network returns while a doomed run is still in flight', async () => {
+    let fail: (error: Error) => void = () => undefined;
+    const synchronize = vi
+      .fn<(trigger: SyncTrigger) => Promise<unknown>>()
+      .mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValue(undefined);
+    render(
+      <SchedulerHarness status={{ pendingLocalOperationCount: 1 }} synchronize={synchronize} />,
+    );
+    await flush();
+    window.dispatchEvent(new Event('online'));
+    fail(new TypeError('Failed to fetch'));
+    await flush();
+    await flush(RECONNECT_GAP_MS);
+    expect(synchronize).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the normal gap after a success and never storms on a flapping network', async () => {
+    const synchronize = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+    render(
+      <SchedulerHarness status={{ pendingLocalOperationCount: 1 }} synchronize={synchronize} />,
+    );
+    await flush();
+    for (let second = 0; second < 20; second += 1) {
+      window.dispatchEvent(new Event('online'));
+      await flush(1_000);
+    }
+    expect(synchronize.mock.calls.length).toBeLessThanOrEqual(1 + 20_000 / RECONNECT_GAP_MS);
+  });
+
+  it('does not lift a service pause when the network returns', async () => {
+    const synchronize = vi.fn(() =>
+      Promise.reject(new SyncApiError('SERVICE_BUDGET_EXHAUSTED', 503)),
+    );
+    render(
+      <SchedulerHarness status={{ pendingLocalOperationCount: 1 }} synchronize={synchronize} />,
+    );
+    await flush();
+    window.dispatchEvent(new Event('online'));
+    await flush(MIN_AUTO_SYNC_GAP_MS * 2);
+    expect(synchronize).toHaveBeenCalledTimes(1);
   });
 
   it('defers a mutation inside the minimum gap instead of losing it', async () => {

@@ -1,6 +1,6 @@
 # Mirna Encrypted Sync — Production Operations
 
-Status: stable client `2.4.1`, protocol version 1
+Status: stable client `2.5.0`, protocol version 1
 
 Authorized Worker: `mirna-sync-staging`
 

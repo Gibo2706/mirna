@@ -3,10 +3,9 @@ import { Edit3, Plus, Trash2, UserRoundCheck } from 'lucide-react';
 import type { FinanceSnapshot, SalaryScenario } from '@/domain/types';
 import { deleteSalaryScenario, saveSalaryScenario } from '@/db/commands';
 import { createId } from '@/lib/id';
-import { currentMonthKey } from '@/lib/dates';
+import { currentMonthKey, formatMonth } from '@/lib/dates';
 import { formatRsd, parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, Input } from '@/components/ui/Field';
@@ -31,10 +30,10 @@ export const ScenariosManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =>
   return (
     <SettingsLayout
       title="Scenariji plate"
-      description="Scenariji menjaju samo buduću prognozu; stvarni podaci i mesečni plan ostaju netaknuti."
+      description="Vidite kako bi izgledala prognoza sa drugačijom platom. Vaš plan se ne menja."
       action={
-        <Button size="icon" onClick={() => setEditing(newScenario())} aria-label="Novi scenario">
-          <Plus />
+        <Button onClick={() => setEditing(newScenario())}>
+          <Plus size={18} /> Novi scenario
         </Button>
       }
     >
@@ -44,22 +43,19 @@ export const ScenariosManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =>
         </p>
       ) : null}
       {snapshot.salaryScenarios.length ? (
-        <Card className="divide-y p-0">
+        <div className="divide-y border-y">
           {snapshot.salaryScenarios.map((scenario) => (
-            <div key={scenario.id} className="flex items-start gap-3 p-4">
-              <span className="grid size-10 place-items-center rounded-xl bg-accent-soft text-accent">
-                <UserRoundCheck size={19} />
-              </span>
+            <div key={scenario.id} className="flex items-center gap-3 py-3">
               <div className="min-w-0 flex-1">
                 <p className="break-words font-bold">{scenario.name}</p>
-                <p className="text-xs text-muted">
-                  Od {scenario.startMonth}
+                <p className="mt-0.5 text-sm text-muted">
+                  Važi od: {formatMonth(scenario.startMonth)}
                   {scenario.id === snapshot.settingsRecord.activeSalaryScenarioId
-                    ? ' · aktivan'
+                    ? ' · koristi se u prognozi'
                     : ''}
                 </p>
               </div>
-              <p className="money shrink-0 whitespace-nowrap text-sm font-extrabold">
+              <p className="money shrink-0 whitespace-nowrap font-semibold">
                 {formatRsd(scenario.monthlyAmount)}
               </p>
               <Button
@@ -72,12 +68,12 @@ export const ScenariosManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =>
               </Button>
             </div>
           ))}
-        </Card>
+        </div>
       ) : (
         <EmptyState
           icon={UserRoundCheck}
           title="Nema scenarija"
-          description="Dodajte mesečnu platu i mesec od kog bi važila."
+          description="Dodajte platu koju želite da isprobate i mesec od kog bi važila."
         />
       )}
       <Sheet
@@ -108,7 +104,7 @@ export const ScenariosManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =>
                 onChange={(event) => setEditing({ ...editing, name: event.target.value })}
               />
             </Field>
-            <Field label="Mesečni prihod">
+            <Field label="Mesečna plata">
               <Input
                 inputMode="numeric"
                 value={editing.monthlyAmount || ''}
@@ -151,10 +147,10 @@ export const ScenariosManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =>
       <ConfirmDialog
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title="Obrisati scenario?"
-        description="Istorijski i stvarni podaci se ne menjaju. Ako je scenario aktivan, prognoza će preći na bazni plan."
+        title={`Obrisati scenario „${deleting?.name ?? ''}“?`}
+        description="Vaši prihodi i troškovi ostaju isti. Ako se scenario koristi u prognozi, ona se vraća na osnovni plan."
         danger
-        confirmLabel="Obriši"
+        confirmLabel="Obriši scenario"
         onConfirm={async () => {
           if (!deleting) return;
           await deleteSalaryScenario(deleting.id);
