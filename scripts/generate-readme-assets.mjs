@@ -4,11 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import {
-  createHeroMarkup,
-  createOverviewMarkup,
-  createSocialPreviewMarkup,
-} from './readme-assets/compositions.mjs';
+import { createHeroMarkup, createSocialPreviewMarkup } from './readme-assets/compositions.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const root = resolve(scriptDirectory, '..');
@@ -16,6 +12,7 @@ const fixturePath = join(root, 'src/tests/fixtures/readmeDemoFixture.json');
 const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
 const outputDirectory = join(root, 'docs/assets/readme');
 const socialPreviewPath = join(root, 'docs/assets/github-social-preview.png');
+const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const temporaryDirectory = mkdtempSync(join(tmpdir(), 'mirna-readme-assets-'));
 const baseUrl = 'http://127.0.0.1:4174';
 const viteCli = join(root, 'node_modules/vite/bin/vite.js');
@@ -25,17 +22,9 @@ if (fixture.syntheticDataNotice !== expectedNotice) {
   throw new Error('README fixture is missing the required synthetic-data notice.');
 }
 
-const expectedOutputs = [
-  'home-dark.png',
-  'month-light.png',
-  'goals-light.png',
-  'forecast-dark.png',
-  'planned-events-dark.png',
-  'ai-plan-bridge-light.png',
-  'mirna-hero.png',
-  'product-overview.png',
-  'github-social-preview.png',
-];
+const screenFiles = ['where-money-went-light.png', 'history-light.png', 'goals-light.png'];
+const readmeOutputs = [...screenFiles, 'mirna-hero.png'];
+const screenScale = 2;
 
 const readPngDimensions = (file) => {
   const buffer = readFileSync(file);
@@ -114,7 +103,7 @@ const updateAppearance = (page, appearance) =>
     appearance,
   );
 
-const captureScreen = async ({ page, route, appearance, heading, filename }) => {
+const captureScreen = async ({ page, route, appearance, heading, filename, arrange }) => {
   await updateAppearance(page, appearance);
   await page.goto(`${baseUrl}${route}`, { waitUntil: 'networkidle' });
   try {
@@ -127,8 +116,11 @@ const captureScreen = async ({ page, route, appearance, heading, filename }) => 
     );
   }
   await waitForStableLayout(page);
+  if (arrange) await arrange(page);
+  // Keep the pointer from leaving a hover state behind.
+  await page.mouse.move(0, 0);
   const path = join(temporaryDirectory, filename);
-  await page.screenshot({ path, fullPage: false, animations: 'disabled', scale: 'css' });
+  await page.screenshot({ path, fullPage: false, animations: 'disabled', scale: 'device' });
   return readFileSync(path);
 };
 
@@ -177,8 +169,10 @@ try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({
     viewport: fixture.viewport,
-    deviceScaleFactor: 1,
+    deviceScaleFactor: screenScale,
     colorScheme: 'dark',
+    // Chart lines draw themselves in; without this the capture can cut them off.
+    reducedMotion: 'reduce',
     locale: 'sr-Latn-RS',
     serviceWorkers: 'allow',
   });
@@ -194,7 +188,7 @@ try {
   const backup = {
     schemaVersion: 3,
     exportedAt: fixture.frozenAt,
-    application: { name: 'Mirna', version: '2.3.2', currency: 'RSD' },
+    application: { name: 'Mirna', version, currency: 'RSD' },
     data: fixture.data,
   };
   await page.locator('input[type="file"]').setInputFiles({
@@ -215,12 +209,38 @@ try {
     heading: /april 2034/i,
     filename: 'home-dark.png',
   });
-  const month = await captureScreen({
+  await captureScreen({
     page,
     route: '/month',
     appearance: 'light',
     heading: 'Mesečni pregled',
-    filename: 'month-light.png',
+    filename: 'where-money-went-light.png',
+    arrange: async () => {
+      await page
+        .getByRole('heading', { name: 'Gde je otišao novac' })
+        .evaluate((heading) => heading.scrollIntoView({ block: 'start' }));
+      await page.evaluate(() => window.scrollBy(0, -20));
+    },
+  });
+  await captureScreen({
+    page,
+    route: '/more/transactions',
+    appearance: 'light',
+    heading: 'Transakcije',
+    filename: 'history-light.png',
+    arrange: async () => {
+      await page.getByRole('button', { name: 'Filteri' }).click();
+      const filters = page.getByRole('dialog', { name: 'Filteri' });
+      await filters
+        .locator('select', { has: page.locator('option[value="expense"]') })
+        .selectOption('expense');
+      await filters
+        .locator('select', { has: page.locator('option[value="2034-04"]') })
+        .selectOption('2034-04');
+      await filters.getByRole('button', { name: /^Prikaži/ }).click();
+      await filters.waitFor({ state: 'hidden' });
+      await page.evaluate(() => document.activeElement?.blur());
+    },
   });
   await captureScreen({
     page,
@@ -235,20 +255,12 @@ try {
     appearance: 'dark',
     heading: 'Prognoza',
     filename: 'forecast-dark.png',
-  });
-  await captureScreen({
-    page,
-    route: '/more/events',
-    appearance: 'dark',
-    heading: 'Planirani događaji',
-    filename: 'planned-events-dark.png',
-  });
-  await captureScreen({
-    page,
-    route: '/more/ai-plan',
-    appearance: 'light',
-    heading: 'AI pomoć za plan',
-    filename: 'ai-plan-bridge-light.png',
+    arrange: async () => {
+      await page
+        .getByRole('heading', { name: 'Kretanje novca' })
+        .evaluate((heading) => heading.scrollIntoView({ block: 'start' }));
+      await page.evaluate(() => window.scrollBy(0, -20));
+    },
   });
 
   const icon = readFileSync(join(root, 'public/app-icon.svg'));
@@ -262,39 +274,24 @@ try {
   });
   await renderComposite({
     browser,
-    width: 1600,
-    height: 900,
-    filename: 'product-overview.png',
-    markup: createOverviewMarkup({ home, month, forecast }),
-  });
-  await renderComposite({
-    browser,
     width: 1280,
     height: 640,
     filename: 'github-social-preview.png',
     markup: createSocialPreviewMarkup({ icon, home, forecast }),
   });
 
-  const mobileDimensions = fixture.viewport;
+  const screenDimensions = {
+    width: fixture.viewport.width * screenScale,
+    height: fixture.viewport.height * screenScale,
+  };
   const results = [
-    ...[
-      'home-dark.png',
-      'month-light.png',
-      'goals-light.png',
-      'forecast-dark.png',
-      'planned-events-dark.png',
-      'ai-plan-bridge-light.png',
-    ].map((filename) => ({
+    ...screenFiles.map((filename) => ({
       filename,
-      ...verifyOutput(filename, mobileDimensions, 400_000),
+      ...verifyOutput(filename, screenDimensions, 600_000),
     })),
     {
       filename: 'mirna-hero.png',
       ...verifyOutput('mirna-hero.png', { width: 1600, height: 900 }, 1_500_000),
-    },
-    {
-      filename: 'product-overview.png',
-      ...verifyOutput('product-overview.png', { width: 1600, height: 900 }, 1_500_000),
     },
     {
       filename: 'github-social-preview.png',
@@ -303,9 +300,7 @@ try {
   ];
 
   mkdirSync(outputDirectory, { recursive: true });
-  for (const filename of expectedOutputs.filter(
-    (candidate) => candidate !== 'github-social-preview.png',
-  )) {
+  for (const filename of readmeOutputs) {
     copyFileSync(join(temporaryDirectory, filename), join(outputDirectory, filename));
   }
   mkdirSync(dirname(socialPreviewPath), { recursive: true });

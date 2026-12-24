@@ -2,6 +2,50 @@
 
 All notable changes to Mirna are documented here.
 
+## [2.5.0] - 2026-12-24
+
+### Added
+
+- "Gde je otišao novac" on the month page: expenses by category, compared with
+  the same days of the previous month.
+- Transaction search by description, note, account, category and amount,
+  without needing diacritics, with filters for type, account, category and
+  month, totals for the result and entries grouped by day.
+- "Ponovi" to record a saved manual entry again.
+- Withdrawing money from savings, paying a bill directly from savings and
+  linking an already recorded expense to a bill.
+- A reminder when a backup is missing or old, and backup sharing as a text file
+  where the browser cannot share JSON.
+
+### Changed
+
+- Redesigned the phone layout of the home screen, lists and payment forms.
+- Unpaid bills and events from earlier months now stay reserved, so the
+  safe-to-spend amount and the forecast can be lower than before.
+- A salary scenario amount is now the monthly total, split over the payouts that
+  are still open.
+- An event payment accepts the amount that was really paid.
+- Used categories, linked goals and accounts with active plans are protected
+  from changes that would break them.
+
+### Fixed
+
+- Moving a bill's due day no longer reopens months that were already paid.
+- Received income no longer stays counted as expected.
+- A weekly salary no longer multiplies a scenario amount.
+- The event payment form keeps the chosen account and date.
+- Quick Add no longer records to an archived account.
+- Archived goals no longer report a shortfall.
+- Resetting a synced device can no longer delete data on other devices, and a
+  restore too large to sync is stopped before anything is written.
+- Encrypted sync recovers more reliably after being offline and when another
+  device joins.
+- Validation errors are readable sentences.
+
+### Security
+
+- Updated dependencies with known advisories.
+
 ## [2.4.1] - 2026-08-20
 
 ### Changed

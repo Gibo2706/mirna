@@ -19,7 +19,7 @@ financial records to those requests.
 
 ## Optional encrypted sync
 
-Mirna 2.4.1 includes optional accountless encrypted sync. It is enabled only by
+Mirna includes optional accountless encrypted sync. It is enabled only by
 explicit deployment configuration and still requires independent security
 review. When disabled, it makes no sync requests.
 
@@ -29,6 +29,10 @@ operational metadata such as opaque vault/device identifiers, public keys,
 authorization and request timing, approximate sizes, IP/network information,
 key epochs and server cursors. It does not receive the vault master key,
 recovery root, device private keys or plaintext finance content.
+
+Creating a vault, pairing a device and starting a recovery use a Cloudflare
+Turnstile check against bots. Cloudflare processes that request; it contains no
+finance content.
 
 Friendly device names and coarse device types are stored only in a dedicated
 local IndexedDB directory. They are excluded from ordinary finance backup,

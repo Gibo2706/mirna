@@ -1,6 +1,6 @@
 # Mirna Encrypted Sync — Architecture
 
-Status: stable `2.4.1` client, protocol version 1
+Status: stable `2.5.0` client, protocol version 1
 Deployment boundary: existing staging-named encrypted data plane
 Production status: enabled through the existing authorized Worker
 Review status: independent security review required

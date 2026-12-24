@@ -1,6 +1,6 @@
 # Mirna Encrypted Sync — Security Model
 
-Status: stable `2.4.1` client design, protocol version 1
+Status: stable `2.5.0` client design, protocol version 1
 Deployment boundary: configured production, beta and local clients
 Review status: not independently audited
 

@@ -11,21 +11,21 @@
         "id": "docs_account_daily",
         "name": "Svakodnevni račun",
         "kind": "checking",
-        "openingBalance": 72000,
+        "openingBalance": 12000,
         "protected": false,
         "color": "#2f7d64",
         "archived": false,
-        "createdAt": "2034-04-01T08:00:00.000Z"
+        "createdAt": "2034-03-01T08:00:00.000Z"
       },
       {
         "id": "docs_account_reserve",
         "name": "Rezerva",
         "kind": "savings",
-        "openingBalance": 95000,
+        "openingBalance": 80000,
         "protected": true,
         "color": "#3b82f6",
         "archived": false,
-        "createdAt": "2034-04-01T08:00:00.000Z"
+        "createdAt": "2034-03-01T08:00:00.000Z"
       },
       {
         "id": "docs_account_workshop",
@@ -35,17 +35,17 @@
         "protected": true,
         "color": "#d97706",
         "archived": false,
-        "createdAt": "2034-04-01T08:00:00.000Z"
+        "createdAt": "2034-03-01T08:00:00.000Z"
       },
       {
         "id": "docs_account_cash",
         "name": "Gotovina",
         "kind": "cash",
-        "openingBalance": 5400,
+        "openingBalance": 12000,
         "protected": false,
         "color": "#64748b",
         "archived": false,
-        "createdAt": "2034-04-01T08:00:00.000Z"
+        "createdAt": "2034-03-01T08:00:00.000Z"
       }
     ],
     "transactions": [
@@ -84,7 +84,7 @@
         "description": "Internet",
         "source": "commitment",
         "occurrenceKey": "docs_commit_internet:2034-04-08",
-        "createdAt": "2034-04-08T07:45:00.000Z"
+        "createdAt": "2034-04-08T08:20:00.000Z"
       },
       {
         "id": "docs_tx_software",
@@ -96,7 +96,7 @@
         "description": "Alat za rad",
         "source": "commitment",
         "occurrenceKey": "docs_commit_software:2034-04-12",
-        "createdAt": "2034-04-12T10:10:00.000Z"
+        "createdAt": "2034-04-12T08:20:00.000Z"
       },
       {
         "id": "docs_tx_groceries_1",
@@ -104,10 +104,10 @@
         "amount": 6200,
         "accountId": "docs_account_daily",
         "categoryId": "docs_category_groceries",
-        "date": "2034-04-06",
+        "date": "2034-04-03",
         "description": "Nedeljna kupovina",
         "source": "manual",
-        "createdAt": "2034-04-06T15:30:00.000Z"
+        "createdAt": "2034-04-03T15:30:00.000Z"
       },
       {
         "id": "docs_tx_groceries_2",
@@ -115,10 +115,21 @@
         "amount": 4850,
         "accountId": "docs_account_daily",
         "categoryId": "docs_category_groceries",
-        "date": "2034-04-13",
+        "date": "2034-04-10",
         "description": "Namirnice",
         "source": "quick-add",
-        "createdAt": "2034-04-13T16:10:00.000Z"
+        "createdAt": "2034-04-10T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_groceries_3",
+        "type": "expense",
+        "amount": 5320,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_groceries",
+        "date": "2034-04-17",
+        "description": "Nedeljna kupovina",
+        "source": "manual",
+        "createdAt": "2034-04-17T15:30:00.000Z"
       },
       {
         "id": "docs_tx_transport",
@@ -127,9 +138,20 @@
         "accountId": "docs_account_daily",
         "categoryId": "docs_category_transport",
         "date": "2034-04-11",
-        "description": "Gradski prevoz",
+        "description": "Gorivo",
         "source": "manual",
-        "createdAt": "2034-04-11T08:30:00.000Z"
+        "createdAt": "2034-04-11T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_taxi",
+        "type": "expense",
+        "amount": 1200,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_transport",
+        "date": "2034-04-15",
+        "description": "Taksi",
+        "source": "quick-add",
+        "createdAt": "2034-04-15T15:30:00.000Z"
       },
       {
         "id": "docs_tx_household",
@@ -140,31 +162,259 @@
         "date": "2034-04-16",
         "description": "Kućne potrepštine",
         "source": "manual",
-        "createdAt": "2034-04-16T17:20:00.000Z"
+        "createdAt": "2034-04-16T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_household_2",
+        "type": "expense",
+        "amount": 2450,
+        "accountId": "docs_account_cash",
+        "categoryId": "docs_category_household",
+        "date": "2034-04-07",
+        "description": "Sijalice i pribor",
+        "source": "manual",
+        "createdAt": "2034-04-07T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_leisure_1",
+        "type": "expense",
+        "amount": 2300,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_other",
+        "date": "2034-04-09",
+        "description": "Bioskop",
+        "source": "manual",
+        "createdAt": "2034-04-09T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_leisure_2",
+        "type": "expense",
+        "amount": 1800,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_other",
+        "date": "2034-04-14",
+        "description": "Večera u gradu",
+        "source": "quick-add",
+        "createdAt": "2034-04-14T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_health",
+        "type": "expense",
+        "amount": 1750,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_health",
+        "date": "2034-04-18",
+        "description": "Apoteka",
+        "source": "quick-add",
+        "createdAt": "2034-04-18T09:30:00.000Z"
       },
       {
         "id": "docs_tx_reserve",
         "type": "transfer",
         "amount": 15000,
         "accountId": "docs_account_daily",
-        "toAccountId": "docs_account_reserve",
-        "date": "2034-04-09",
+        "date": "2034-04-06",
         "description": "Doprinos rezervi",
         "source": "goal",
         "goalId": "docs_goal_reserve",
-        "createdAt": "2034-04-09T09:15:00.000Z"
+        "toAccountId": "docs_account_reserve",
+        "createdAt": "2034-04-06T09:15:00.000Z"
       },
       {
         "id": "docs_tx_workshop",
         "type": "transfer",
         "amount": 10000,
         "accountId": "docs_account_daily",
-        "toAccountId": "docs_account_workshop",
-        "date": "2034-04-10",
+        "date": "2034-04-06",
         "description": "Doprinos za radionicu",
         "source": "goal",
         "goalId": "docs_goal_workshop",
-        "createdAt": "2034-04-10T09:15:00.000Z"
+        "toAccountId": "docs_account_workshop",
+        "createdAt": "2034-04-06T09:15:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_salary",
+        "type": "income",
+        "amount": 176000,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_income",
+        "date": "2034-03-05",
+        "description": "Mesečni prihod",
+        "source": "planned-income",
+        "occurrenceKey": "income:docs_income_salary:2034-03",
+        "plannedIncomeId": "docs_income_salary",
+        "createdAt": "2034-03-05T09:00:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_rent",
+        "type": "expense",
+        "amount": 52000,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_housing",
+        "date": "2034-03-02",
+        "description": "Stanovanje",
+        "source": "commitment",
+        "occurrenceKey": "docs_commit_rent:2034-03-02",
+        "createdAt": "2034-03-02T08:20:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_internet",
+        "type": "expense",
+        "amount": 2800,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_housing",
+        "date": "2034-03-08",
+        "description": "Internet",
+        "source": "commitment",
+        "occurrenceKey": "docs_commit_internet:2034-03-08",
+        "createdAt": "2034-03-08T08:20:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_software",
+        "type": "expense",
+        "amount": 2400,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_software",
+        "date": "2034-03-12",
+        "description": "Alat za rad",
+        "source": "commitment",
+        "occurrenceKey": "docs_commit_software:2034-03-12",
+        "createdAt": "2034-03-12T08:20:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_pass",
+        "type": "expense",
+        "amount": 4200,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_transport",
+        "date": "2034-03-21",
+        "description": "Mesečna karta",
+        "source": "commitment",
+        "occurrenceKey": "docs_commit_transport:2034-03-21",
+        "createdAt": "2034-03-21T08:20:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_groceries_1",
+        "type": "expense",
+        "amount": 7100,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_groceries",
+        "date": "2034-03-05",
+        "description": "Nedeljna kupovina",
+        "source": "manual",
+        "createdAt": "2034-03-05T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_groceries_2",
+        "type": "expense",
+        "amount": 6900,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_groceries",
+        "date": "2034-03-12",
+        "description": "Nedeljna kupovina",
+        "source": "manual",
+        "createdAt": "2034-03-12T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_groceries_3",
+        "type": "expense",
+        "amount": 6400,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_groceries",
+        "date": "2034-03-19",
+        "description": "Nedeljna kupovina",
+        "source": "manual",
+        "createdAt": "2034-03-19T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_groceries_4",
+        "type": "expense",
+        "amount": 7300,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_groceries",
+        "date": "2034-03-26",
+        "description": "Nedeljna kupovina",
+        "source": "manual",
+        "createdAt": "2034-03-26T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_fuel",
+        "type": "expense",
+        "amount": 3900,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_transport",
+        "date": "2034-03-09",
+        "description": "Gorivo",
+        "source": "manual",
+        "createdAt": "2034-03-09T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_household",
+        "type": "expense",
+        "amount": 3600,
+        "accountId": "docs_account_cash",
+        "categoryId": "docs_category_household",
+        "date": "2034-03-14",
+        "description": "Posteljina",
+        "source": "manual",
+        "createdAt": "2034-03-14T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_leisure_1",
+        "type": "expense",
+        "amount": 4500,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_other",
+        "date": "2034-03-15",
+        "description": "Koncert",
+        "source": "manual",
+        "createdAt": "2034-03-15T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_leisure_2",
+        "type": "expense",
+        "amount": 2100,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_other",
+        "date": "2034-03-28",
+        "description": "Večera u gradu",
+        "source": "manual",
+        "createdAt": "2034-03-28T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_health",
+        "type": "expense",
+        "amount": 900,
+        "accountId": "docs_account_daily",
+        "categoryId": "docs_category_health",
+        "date": "2034-03-11",
+        "description": "Apoteka",
+        "source": "manual",
+        "createdAt": "2034-03-11T15:30:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_reserve",
+        "type": "transfer",
+        "amount": 15000,
+        "accountId": "docs_account_daily",
+        "date": "2034-03-06",
+        "description": "Doprinos rezervi",
+        "source": "goal",
+        "goalId": "docs_goal_reserve",
+        "toAccountId": "docs_account_reserve",
+        "createdAt": "2034-03-06T09:15:00.000Z"
+      },
+      {
+        "id": "docs_tx_march_workshop",
+        "type": "transfer",
+        "amount": 10000,
+        "accountId": "docs_account_daily",
+        "date": "2034-03-06",
+        "description": "Doprinos za radionicu",
+        "source": "goal",
+        "goalId": "docs_goal_workshop",
+        "toAccountId": "docs_account_workshop",
+        "createdAt": "2034-03-06T09:15:00.000Z"
       }
     ],
     "categories": [
@@ -242,10 +492,18 @@
       },
       {
         "id": "docs_category_other",
-        "name": "Drugo",
+        "name": "Slobodno vreme",
         "kind": "expense",
         "icon": "•",
         "color": "#64748b",
+        "archived": false
+      },
+      {
+        "id": "docs_category_health",
+        "name": "Zdravlje",
+        "kind": "expense",
+        "icon": "+",
+        "color": "#db2777",
         "archived": false
       }
     ],
@@ -272,7 +530,7 @@
         "categoryId": "docs_category_housing",
         "accountId": "docs_account_daily",
         "frequency": "monthly",
-        "startDate": "2034-01-01",
+        "startDate": "2034-03-01",
         "dueDay": 2,
         "active": true,
         "createdAt": "2034-01-01T08:00:00.000Z"
@@ -284,7 +542,7 @@
         "categoryId": "docs_category_housing",
         "accountId": "docs_account_daily",
         "frequency": "monthly",
-        "startDate": "2034-01-01",
+        "startDate": "2034-03-01",
         "dueDay": 8,
         "active": true,
         "createdAt": "2034-01-01T08:00:00.000Z"
@@ -296,7 +554,7 @@
         "categoryId": "docs_category_software",
         "accountId": "docs_account_daily",
         "frequency": "monthly",
-        "startDate": "2034-01-01",
+        "startDate": "2034-03-01",
         "dueDay": 12,
         "active": true,
         "createdAt": "2034-01-01T08:00:00.000Z"
@@ -308,7 +566,7 @@
         "categoryId": "docs_category_transport",
         "accountId": "docs_account_daily",
         "frequency": "monthly",
-        "startDate": "2034-01-01",
+        "startDate": "2034-03-01",
         "dueDay": 21,
         "active": true,
         "createdAt": "2034-01-01T08:00:00.000Z"
@@ -404,7 +662,7 @@
         "id": "docs_event_repair",
         "title": "Popravka uređaja",
         "date": "2034-04-27",
-        "plannedAmount": 32000,
+        "plannedAmount": 14000,
         "categoryId": "docs_category_repair",
         "accountId": "docs_account_daily",
         "notes": "Sintetički planirani servis uređaja.",

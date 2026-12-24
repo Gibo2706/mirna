@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes target the latest stable Mirna 2.4.1 release. Upgrade older
+Security fixes target the latest stable Mirna 2.5.0 release. Upgrade older
 builds before reporting a version-specific problem. Encrypted sync is
 production-enabled but has not passed an independent security audit.
 
