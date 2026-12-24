@@ -18,7 +18,12 @@ import {
   sumTransactions,
   type TransactionFilter,
 } from '@/domain/transactionFilter';
-import { deleteTransaction, saveTransaction, unlinkCommitmentPayment } from '@/db/commands';
+import {
+  deleteTransaction,
+  restoreDeletedTransaction,
+  saveTransaction,
+  unlinkCommitmentPayment,
+} from '@/db/commands';
 import { TransactionSummary } from './TransactionSummary';
 import { TransactionFilterSheet } from './TransactionFilterSheet';
 import { QuickAddSheet, type RepeatedEntry } from './QuickAddSheet';
@@ -40,6 +45,7 @@ import { Field, Input, Select, Textarea } from '@/components/ui/Field';
 import { Sheet } from '@/components/ui/Sheet';
 import { SettingsLayout } from '@/components/SettingsLayout';
 import { AccountPicker } from './AccountPicker';
+import { describeDeletionEffects, findArchivedOwner } from './deletionEffects';
 import { ProtectedSpendingPreview } from './ProtectedSpendingPreview';
 import { getProtectedSpendingImpacts, protectedSpendingDescription } from './protectedSpending';
 import { commitmentFundingKey } from '@/domain/payments';
@@ -174,6 +180,50 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
       setSaving(false);
     }
   };
+  const remove = async (transaction: LedgerTransaction) => {
+    const undoable = !findArchivedOwner(snapshot, transaction);
+    const deleted = await deleteTransaction(transaction.id);
+    const { description } = transaction;
+    const shortened =
+      description.length > 40 ? `${description.slice(0, 39).trimEnd()}…` : description;
+    const name = `${shortened}, ${amountLabel(transaction)}`;
+    success(
+      `Obrisano: ${name}`,
+      deleted && undoable
+        ? {
+            label: 'Vrati',
+            onAction: async () => {
+              await restoreDeletedTransaction(deleted);
+              return `Vraćeno: ${name}`;
+            },
+          }
+        : undefined,
+    );
+  };
+  const removeOpened = async (transaction: LedgerTransaction) => {
+    if (busy.current) return;
+    if (
+      findArchivedOwner(snapshot, transaction) ||
+      describeDeletionEffects(snapshot, transaction).length
+    ) {
+      setDeleting(transaction);
+      setOpened(null);
+      return;
+    }
+    busy.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      await remove(transaction);
+      setOpened(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Transakcija nije obrisana.');
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+  const archivedOwner = deleting && findArchivedOwner(snapshot, deleting);
   const rowLabel = (transaction: LedgerTransaction) =>
     [
       `Detalji ${transaction.description}`,
@@ -534,10 +584,8 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
               type="button"
               variant="ghost"
               className="text-danger"
-              onClick={() => {
-                setDeleting(editing);
-                setOpened(null);
-              }}
+              disabled={saving}
+              onClick={() => saved && void removeOpened(saved)}
             >
               <Trash2 size={17} /> Obriši transakciju
             </Button>
@@ -560,15 +608,27 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
       <ConfirmDialog
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title="Obrisati transakciju?"
-        description="Stanja, budžeti i povezani statusi odmah će biti ponovo izračunati. Ova radnja se ne može poništiti."
+        title={
+          deleting
+            ? `Obrisati „${deleting.description}”, ${amountLabel(deleting)}?`
+            : 'Obrisati transakciju?'
+        }
+        description={
+          deleting
+            ? [
+                ...describeDeletionEffects(snapshot, deleting),
+                archivedOwner
+                  ? `${archivedOwner}, pa se ovo brisanje ne može poništiti.`
+                  : 'Odmah posle brisanja možete sve da vratite.',
+              ].join(' ')
+            : ''
+        }
         danger
-        confirmLabel="Obriši"
+        confirmLabel="Obriši transakciju"
         onConfirm={async () => {
           if (!deleting) return;
-          await deleteTransaction(deleting.id);
+          await remove(deleting);
           setDeleting(null);
-          success('Transakcija je obrisana.');
         }}
       />
     </SettingsLayout>
