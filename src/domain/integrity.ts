@@ -172,6 +172,10 @@ export function assertFinanceDataIntegrity(data: FinanceData): void {
         `Transakcija ${transaction.id} ima nepoznatu uplatu duga.`,
       );
       assert(
+        paymentById.get(transaction.debtPaymentId)?.source === 'self',
+        `Spoljna uplata ${transaction.debtPaymentId} ne sme imati transakciju.`,
+      );
+      assert(
         !debtTransactionLinks.has(transaction.debtPaymentId),
         `Uplata duga ${transaction.debtPaymentId} ima više transakcija.`,
       );
@@ -311,5 +315,4 @@ export function assertFinanceDataIntegrity(data: FinanceData): void {
   void transactions;
   void categories;
   void debts;
-  void paymentById;
 }

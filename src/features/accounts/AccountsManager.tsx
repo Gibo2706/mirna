@@ -39,6 +39,11 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
     [snapshot.accounts, snapshot.transactions],
   );
 
+  const openNew = () => {
+    setEditing(newAccount());
+    setError('');
+  };
+
   const submit = async () => {
     if (!editing) return;
     try {
@@ -56,7 +61,7 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
       title="Računi"
       description="Stanje se izvodi iz početnog stanja i cele proverljive istorije transakcija."
       action={
-        <Button onClick={() => setEditing(newAccount())} aria-label="Novi račun">
+        <Button onClick={openNew} aria-label="Novi račun">
           <Plus size={18} /> Novi račun
         </Button>
       }
@@ -95,7 +100,7 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
           title="Još nema računa"
           description="Dodajte tekući račun, keš ili namensku štednju."
           action={
-            <Button onClick={() => setEditing(newAccount())}>
+            <Button onClick={openNew}>
               <Plus size={18} /> Novi račun
             </Button>
           }

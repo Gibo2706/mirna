@@ -2,12 +2,14 @@ import { isMatch } from 'date-fns';
 import { z } from 'zod';
 import { calculateAccountBalances, calculateDebtProgress } from '@/domain/calculations';
 import { assertFinanceDataIntegrity } from '@/domain/integrity';
+import { assertPlanningEditsKeepHistory } from '@/domain/planHistory';
 import { financeDataSchema } from '@/domain/schemas';
 import type { FinanceData, FinanceSnapshot } from '@/domain/types';
+import { parseReadable, readableValidationMessage } from '@/domain/validation';
 import { db } from '@/db/database';
 import { auditFinanceDataChanges, auditedFinanceTransaction } from '@/db/sync/mutation-audit';
 import { createId } from '@/lib/id';
-import { formatDate } from '@/lib/dates';
+import { currentMonthKey, formatDate } from '@/lib/dates';
 import { formatRsd } from '@/lib/format';
 import { extractSingleJsonDocument, MAX_AI_PLAN_INPUT_BYTES } from './blueprint';
 
@@ -335,6 +337,18 @@ const findForbiddenField = (value: unknown): string | undefined => {
   return undefined;
 };
 
+/** The document's own structure has no form label, so name the JSON field itself. */
+const describeStructure = (error: z.ZodError): string => {
+  const path = error.issues[0]?.path.join('.');
+  return path ? `polje „${path}” nije ispravno.` : readableValidationMessage(error);
+};
+
+const isAddGoalOperation = (value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  'op' in value &&
+  value.op === 'addGoalWithProtectedAccount';
+
 export function parsePlanPatch(raw: string): PlanPatch {
   const document = extractSingleJsonDocument(raw);
   if (document.length > MAX_AI_PLAN_INPUT_BYTES) throw new Error('Predlog izmena je prevelik.');
@@ -350,10 +364,7 @@ export function parsePlanPatch(raw: string): PlanPatch {
   }
   const envelope = patchEnvelopeSchema.safeParse(json);
   if (!envelope.success) {
-    const issue = envelope.error.issues[0];
-    throw new Error(
-      `Predlog nije validan: ${issue?.path.join('.') || 'format'} — ${issue?.message ?? 'greška'}`,
-    );
+    throw new Error(`Predlog nije validan: ${describeStructure(envelope.error)}`);
   }
   const operations: PlanPatchOperation[] = envelope.data.operations.map((rawOperation, index) => {
     const specialOperation = addGoalWithProtectedAccountSchema.safeParse(rawOperation);
@@ -368,11 +379,15 @@ export function parsePlanPatch(raw: string): PlanPatch {
       }
       return specialOperation.data;
     }
+    if (isAddGoalOperation(rawOperation)) {
+      throw new Error(
+        `Operacija ${index + 1}: ${readableValidationMessage(specialOperation.error)}`,
+      );
+    }
     const parsedEnvelope = operationEnvelopeSchema.safeParse(rawOperation);
     if (!parsedEnvelope.success) {
-      const issue = parsedEnvelope.error.issues[0];
       throw new Error(
-        `Operacija ${index + 1} nije validna: ${issue?.path.join('.') || 'format'} — ${issue?.message ?? 'greška'}`,
+        `Operacija ${index + 1} nije validna: ${describeStructure(parsedEnvelope.error)}`,
       );
     }
     const operation = parsedEnvelope.data;
@@ -382,10 +397,7 @@ export function parsePlanPatch(raw: string): PlanPatch {
       }
       const changes = updateSchemas[operation.entity].safeParse(operation.changes);
       if (!changes.success) {
-        const issue = changes.error.issues[0];
-        throw new Error(
-          `Operacija ${index + 1}: ${issue?.path.join('.') || 'changes'} — ${issue?.message ?? 'greška'}`,
-        );
+        throw new Error(`Operacija ${index + 1}: ${readableValidationMessage(changes.error)}`);
       }
       return { op: 'update', entity: operation.entity, ref: operation.ref, changes: changes.data };
     }
@@ -401,10 +413,7 @@ export function parsePlanPatch(raw: string): PlanPatch {
       }
       const value = schema.safeParse(operation.value);
       if (!value.success) {
-        const issue = value.error.issues[0];
-        throw new Error(
-          `Operacija ${index + 1}: ${issue?.path.join('.') || 'value'} — ${issue?.message ?? 'greška'}`,
-        );
+        throw new Error(`Operacija ${index + 1}: ${readableValidationMessage(value.error)}`);
       }
       return { op: 'create', entity: operation.entity, value: value.data };
     }
@@ -810,8 +819,9 @@ export function preparePlanPatch(patch: PlanPatch, snapshot: FinanceSnapshot): P
     });
   });
 
-  const parsed = financeDataSchema.parse(data);
+  const parsed = parseReadable(financeDataSchema, data);
   assertFinanceDataIntegrity(parsed);
+  assertPlanningEditsKeepHistory(snapshot, parsed, currentMonthKey());
   return {
     patch,
     sourceFingerprint: planningFingerprint(cloneFinanceData(snapshot)),
@@ -896,8 +906,10 @@ export async function applyPlanPatch(prepared: PreparedPlanPatch): Promise<void>
         categories: current.categories,
         settings: current.settings,
       };
-      const parsed = financeDataSchema.parse(next);
+      const parsed = parseReadable(financeDataSchema, next);
       assertFinanceDataIntegrity(parsed);
+      // The fingerprint ignores the ledger; a payment may have arrived since the preview.
+      assertPlanningEditsKeepHistory(current, parsed, currentMonthKey());
       await db.accounts.bulkPut(parsed.accounts);
       await db.plannedIncomes.bulkPut(parsed.plannedIncomes);
       await db.commitments.bulkPut(parsed.commitments);

@@ -57,11 +57,12 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
       description="Obaveze stvaraju očekivane stavke. Stvarni trošak nastaje tek kada označite plaćanje."
       action={
         <Button
-          onClick={() =>
+          onClick={() => {
             setEditing(
               newCommitment(snapshot.settingsRecord.defaultAccountId, expenseCategories[0]?.id),
-            )
-          }
+            );
+            setError('');
+          }}
           aria-label="Nova fiksna obaveza"
         >
           <Plus size={18} /> Nova obaveza

@@ -20,6 +20,10 @@ These rules are authoritative across UI, database commands, imports and tests.
 - Income already included in the onboarding balance starts its plan next month;
   no synthetic receipt is created.
 - One primary salary plan may be active in the dataset.
+- A category in use keeps its kind: every income and expense record must match it.
+- An account cannot be archived while an active goal, a commitment with open
+  payments, active planned income or an unpaid event uses it. History alone does
+  not block archiving. Nothing active may start or resume on an archived account.
 - Monthly overrides preserve historical plans. An explicit zero skips that
   month's budget. An empty override restores the default.
 - Receiving an income occurrence closes it at the recorded amount. Only
@@ -69,6 +73,12 @@ These rules are authoritative across UI, database commands, imports and tests.
 
 - The planned occurrence identifies which obligation is paid. Actual amount,
   account and payment date describe the real ledger movement independently.
+- A monthly plan has one occurrence per month and a yearly plan one per year. A
+  payment or receipt settles its period even when the planned date later
+  changes; stored occurrence keys are never rewritten. Weekly entries match by
+  exact date.
+- Once such entries exist, the frequency and the weekly weekday cannot change,
+  in forms or in AI Patch. End the plan and add a new one.
 - Linking an independent manual expense preserves its ID, amount, account and
   date; it changes classification without inserting another expense. Amount
   differences require explicit confirmation.

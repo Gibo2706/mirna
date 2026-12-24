@@ -61,9 +61,10 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       description="Jednokratni troškovi koji dolaze. Status i radnje su odvojeni da plan ostane jasan."
       action={
         <Button
-          onClick={() =>
-            setEditing(newEvent(snapshot.settingsRecord.defaultAccountId, categories[0]?.id))
-          }
+          onClick={() => {
+            setEditing(newEvent(snapshot.settingsRecord.defaultAccountId, categories[0]?.id));
+            setError('');
+          }}
           aria-label="Novi planirani događaj"
         >
           <Plus size={18} /> Novi događaj
@@ -174,7 +175,7 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
               </dl>
             </div>
             <div className="mt-6 grid gap-2">
-              {!details.paidTransactionId && details.plannedAmount > 0 ? (
+              {!details.paidTransactionId ? (
                 <Button
                   size="lg"
                   onClick={() => {
@@ -190,6 +191,7 @@ export const EventsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 variant="secondary"
                 onClick={() => {
                   setDetails(null);
+                  setError('');
                   setEditing(details);
                 }}
               >
