@@ -190,7 +190,7 @@ export async function deleteAccount(accountId: string): Promise<void> {
   });
 }
 
-const categoryReferenceTables = [
+const categoryReferenceTables = () => [
   db.transactions,
   db.commitments,
   db.variableBudgets,
@@ -213,7 +213,7 @@ const isCategoryUsed = async (categoryId: string): Promise<boolean> => {
 
 export async function saveCategory(category: Category): Promise<void> {
   parseReadable(categorySchema, category);
-  await auditedFinanceTransaction([db.categories, ...categoryReferenceTables], async (audit) => {
+  await auditedFinanceTransaction([db.categories, ...categoryReferenceTables()], async (audit) => {
     const previous = await db.categories.get(category.id);
     if (previous && previous.kind !== category.kind && (await isCategoryUsed(category.id))) {
       throw new Error(
@@ -226,7 +226,7 @@ export async function saveCategory(category: Category): Promise<void> {
 }
 
 export async function deleteCategory(categoryId: string): Promise<void> {
-  await auditedFinanceTransaction([db.categories, ...categoryReferenceTables], async (audit) => {
+  await auditedFinanceTransaction([db.categories, ...categoryReferenceTables()], async (audit) => {
     if (await isCategoryUsed(categoryId)) {
       throw new Error('Kategorija se koristi i ne može biti obrisana. Arhivirajte je umesto toga.');
     }

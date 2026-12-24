@@ -51,7 +51,7 @@ afterEach(async () => {
   await db.delete({ disableAutoOpen: false });
 });
 
-it('a raw reset reaches a matching peer as one group but deleting settings rolls the whole group back', async () => {
+it('a raw reset would ask every other device to decide about losing its data', async () => {
   const peer = new FinanceDatabase(crypto.randomUUID());
   try {
     const sender = await connect();
@@ -97,13 +97,13 @@ it('a raw reset reaches a matching peer as one group but deleting settings rolls
     );
     const incoming = new SyncOperationRepository(peer);
     await incoming.stageRemoteOperations(receiver, opened, opened.length);
-    await expect(incoming.applyRemoteGroup(receiver, opened)).rejects.toMatchObject({
-      issues: [{ path: ['settings'], code: 'too_small' }],
-    });
+    // The peer keeps its data, but syncing waits for a decision there. That is why
+    // the data screen refuses a reset while this device is connected.
+    expect(await incoming.applyRemoteGroup(receiver, opened)).toBe('conflicted');
     expect(await peer.accounts.toArray()).toEqual([checking]);
     expect(await peer.settings.toArray()).toEqual([settings]);
-    expect(await incoming.receivedGroups(receiver.vault.vaultId)).toHaveLength(1);
-    expect(await peer.syncFrontier.count()).toBe(0);
+    expect(await incoming.receivedGroups(receiver.vault.vaultId)).toHaveLength(0);
+    expect(await peer.syncConflicts.count()).toBe(2);
   } finally {
     await peer.delete();
   }
