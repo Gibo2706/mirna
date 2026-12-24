@@ -4,7 +4,6 @@ import type { Category, FinanceSnapshot } from '@/domain/types';
 import { deleteCategory, saveCategory } from '@/db/commands';
 import { createId } from '@/lib/id';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, Input, Select } from '@/components/ui/Field';
@@ -41,38 +40,34 @@ export const CategoriesManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =
   return (
     <SettingsLayout
       title="Kategorije"
-      description="Kategorije povezuju transakcije, budžete, obaveze i događaje."
+      description="Grupe u koje svrstavate troškove i prihode."
       action={
         <Button
-          size="icon"
           onClick={() => {
             setEditing(newCategory());
             setError('');
           }}
-          aria-label="Nova kategorija"
         >
-          <Plus />
+          <Plus size={18} /> Nova kategorija
         </Button>
       }
     >
       {snapshot.categories.length ? (
-        <Card className="divide-y p-0">
+        <div className="divide-y border-y">
           {snapshot.categories.map((category) => (
-            <div
-              key={category.id}
-              className={`flex items-center gap-3 p-4 ${category.archived ? 'opacity-55' : ''}`}
-            >
-              <span className="grid size-10 place-items-center rounded-xl bg-surface-2 text-xl">
-                {category.icon}
-              </span>
+            <div key={category.id} className="flex items-center gap-3 py-3">
+              <span className="w-7 shrink-0 text-center text-xl">{category.icon}</span>
               <div className="min-w-0 flex-1">
                 <p className="break-words font-bold">{category.name}</p>
-                <p className="text-xs text-muted">
+                <p className="mt-0.5 text-sm text-muted">
                   {category.kind === 'income' ? 'Prihod' : 'Trošak'}
                   {category.archived ? ' · arhivirana' : ''}
                 </p>
               </div>
-              <span className="size-3 rounded-full" style={{ background: category.color }} />
+              <span
+                className="size-3 shrink-0 rounded-full"
+                style={{ background: category.color }}
+              />
               <Button
                 size="icon"
                 variant="ghost"
@@ -86,7 +81,7 @@ export const CategoriesManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =
               </Button>
             </div>
           ))}
-        </Card>
+        </div>
       ) : (
         <EmptyState
           icon={Tags}
@@ -116,7 +111,7 @@ export const CategoriesManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =
             }}
           >
             <div className="grid grid-cols-[5rem_1fr] gap-3">
-              <Field label="Ikona">
+              <Field label="Sličica">
                 <Input
                   value={editing.icon}
                   onChange={(event) => setEditing({ ...editing, icon: event.target.value })}
@@ -130,10 +125,10 @@ export const CategoriesManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =
               </Field>
             </div>
             <Field
-              label="Tip"
+              label="Vrsta"
               hint={
                 kindLocked
-                  ? 'Tip se ne može promeniti jer se kategorija već koristi. Dodajte novu kategoriju drugog tipa.'
+                  ? 'Vrsta ne može da se promeni jer kategoriju već koristite. Umesto toga dodajte novu.'
                   : undefined
               }
             >
@@ -156,7 +151,7 @@ export const CategoriesManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =
                 onChange={(event) => setEditing({ ...editing, color: event.target.value })}
               />
             </Field>
-            <label className="flex min-h-12 items-center gap-3 rounded-xl border px-3">
+            <label className="flex min-h-12 items-center gap-3 rounded-xl border px-3 py-2">
               <input
                 type="checkbox"
                 checked={editing.archived}
@@ -191,10 +186,10 @@ export const CategoriesManager = ({ snapshot }: { snapshot: FinanceSnapshot }) =
       <ConfirmDialog
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title="Obrisati kategoriju?"
-        description="Brisanje je moguće samo kada je kategorija potpuno nekorišćena. Inače je arhivirajte."
+        title={`Obrisati kategoriju „${deleting?.name ?? ''}“?`}
+        description="Možete obrisati samo kategoriju koju nigde ne koristite. Ako je koristite, arhivirajte je."
         danger
-        confirmLabel="Obriši"
+        confirmLabel="Obriši kategoriju"
         onConfirm={async () => {
           if (!deleting) return;
           try {

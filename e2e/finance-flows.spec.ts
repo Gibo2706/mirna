@@ -794,20 +794,20 @@ test('goal-funded spending and self/external debt payments preserve cash semanti
   await expect(debtPayment).toContainText('20.000 RSD');
   await debtPayment.click();
   const courseDebt = page
-    .getByRole('heading', { name: 'Program stručnog kursa', exact: true })
-    .locator('xpath=ancestor::div[contains(@class,"rounded-card")][1]');
-  await courseDebt.getByRole('button', { name: 'Evidentiraj otplatu' }).click();
+    .getByTestId('debt-row')
+    .filter({ has: page.getByRole('heading', { name: 'Program stručnog kursa', exact: true }) });
+  await courseDebt.getByRole('button', { name: 'Zabeleži otplatu' }).click();
   await page.getByLabel('Iznos').fill('11000');
   await page.getByRole('button', { name: 'Sačuvaj otplatu' }).click();
-  await expect(page.getByText('Otplata je evidentirana.')).toBeVisible();
+  await expect(page.getByText('Otplata je zabeležena.')).toBeVisible();
   await expect(courseDebt).toContainText('63.000 RSD');
 
-  await courseDebt.getByRole('button', { name: 'Evidentiraj otplatu' }).click();
+  await courseDebt.getByRole('button', { name: 'Zabeleži otplatu' }).click();
   await page.getByLabel('Ko je platio').selectOption('external');
   await page.getByLabel('Iznos').fill('7000');
-  await page.getByRole('button', { name: 'Sačuvaj korekciju duga' }).click();
+  await page.getByRole('button', { name: 'Sačuvaj otplatu' }).click();
   await expect(courseDebt).toContainText('56.000 RSD');
-  await expect(page.getByText('Otplata je evidentirana.').last()).toBeVisible();
+  await expect(page.getByText('Otplata je zabeležena.').last()).toBeVisible();
 
   await navigate(page, 'Početna');
   await expect(debtPayment).toContainText('2.000 RSD');

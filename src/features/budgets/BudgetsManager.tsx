@@ -6,7 +6,6 @@ import { createId } from '@/lib/id';
 import { currentMonthKey } from '@/lib/dates';
 import { formatRsd, parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, Input, Select } from '@/components/ui/Field';
@@ -44,9 +43,9 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   return (
     <SettingsLayout
       title="Promenljivi budžeti"
-      description="Podrazumevani mesečni plan sa opcionim izuzetkom za konkretan mesec."
+      description="Koliko planirate da potrošite svakog meseca, na primer na hranu ili gorivo."
       action={
-        <Button onClick={() => open(newBudget(categories[0]?.id))} aria-label="Novi budžet">
+        <Button onClick={() => open(newBudget(categories[0]?.id))}>
           <Plus size={18} /> Novi budžet
         </Button>
       }
@@ -57,37 +56,39 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         </p>
       ) : null}
       {snapshot.variableBudgets.length ? (
-        <Card className="divide-y p-0">
+        <div className="divide-y border-y">
           {snapshot.variableBudgets.map((budget) => (
             <button
               key={budget.id}
-              className={`finance-row px-4 ${!budget.active ? 'opacity-55' : ''}`}
+              className="finance-row"
               onClick={() => setDetails(budget)}
               aria-label={`Detalji budžeta ${budget.name}`}
             >
-              <Gauge size={20} className="shrink-0 text-muted" />
               <span className="min-w-0 flex-1">
-                <span className="block font-bold">{budget.name}</span>
-                <span className="money mt-1 block text-sm">
-                  {formatRsd(budget.defaultAmount)} mesečno
+                <span className="block break-words font-bold">{budget.name}</span>
+                <span className="mt-1 block text-sm text-muted">
+                  Mesečno{!budget.active ? ' · pauzirano' : ''}
                 </span>
+              </span>
+              <span className="money shrink-0 font-semibold">
+                {formatRsd(budget.defaultAmount)}
               </span>
               <ChevronRight size={18} className="shrink-0 text-muted" />
             </button>
           ))}
-        </Card>
+        </div>
       ) : (
         <EmptyState
           icon={Gauge}
           title="Nema promenljivih budžeta"
-          description="Postavite mesečne okvire za kategorije poput hrane i goriva."
+          description="Odredite koliko mesečno želite da potrošite na hranu, gorivo i slično."
         />
       )}
       <Sheet
         open={Boolean(details)}
         onOpenChange={(value) => !value && setDetails(null)}
         title={details?.name ?? 'Budžet'}
-        description="Mesečni plan"
+        description="Plan za ovaj mesec"
       >
         {details ? (
           <div className="grid gap-4">
@@ -95,8 +96,10 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
               {formatRsd(details.overrides[currentMonthKey()] ?? details.defaultAmount)}
             </p>
             <p className="text-sm text-muted">
-              {Object.keys(details.overrides).length} mesečnih izmena ·{' '}
-              {details.active ? 'aktivan' : 'neaktivan'}
+              {Object.keys(details.overrides).length
+                ? `Broj meseci sa drugačijim iznosom: ${Object.keys(details.overrides).length}`
+                : 'Isti iznos svakog meseca'}
+              {!details.active ? ' · pauzirano' : ''}
             </p>
             <Button
               variant="secondary"
@@ -169,8 +172,8 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 }
               />
             </Field>
-            <div className="rounded-2xl bg-surface-2 p-4">
-              <p className="mb-3 text-sm font-bold">Izuzetak za mesec</p>
+            <div className="border-y py-4">
+              <h3 className="mb-3 font-bold">Drugačiji iznos za jedan mesec</h3>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Mesec">
                   <Input
@@ -183,7 +186,7 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 </Field>
                 <Field
                   label="Poseban iznos"
-                  hint="Prazno vraća osnovni iznos. Unesite 0 da preskočite mesec."
+                  hint="Ako ostavite prazno, važi mesečni iznos. Unesite 0 da preskočite mesec."
                 >
                   <Input
                     inputMode="numeric"
@@ -199,13 +202,13 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 </Field>
               </div>
             </div>
-            <label className="flex min-h-12 items-center gap-3 rounded-xl border px-3">
+            <label className="flex min-h-12 items-center gap-3 rounded-xl border px-3 py-2">
               <input
                 type="checkbox"
                 checked={editing.active}
                 onChange={(event) => setEditing({ ...editing, active: event.target.checked })}
               />
-              <span className="text-sm font-semibold">Aktivan budžet</span>
+              <span className="text-sm font-semibold">Uključi u plan</span>
             </label>
             <Button type="submit" size="lg" disabled={!editing.name || !editing.categoryId}>
               Sačuvaj budžet
@@ -234,10 +237,10 @@ export const BudgetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       <ConfirmDialog
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title="Obrisati budžet?"
-        description="Transakcije i kategorija ostaju sačuvani; uklanja se samo mesečni plan."
+        title={`Obrisati budžet „${deleting?.name ?? ''}“?`}
+        description="Briše se samo mesečni plan. Transakcije i kategorija ostaju."
         danger
-        confirmLabel="Obriši"
+        confirmLabel="Obriši budžet"
         onConfirm={async () => {
           if (!deleting) return;
           await deleteVariableBudget(deleting.id);

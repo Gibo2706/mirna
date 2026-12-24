@@ -8,7 +8,6 @@ import { CommitmentPaymentSheet } from './CommitmentPaymentSheet';
 import { currentMonthKey, formatDate, todayIso } from '@/lib/dates';
 import { formatRsd, parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, Input, Select, Textarea } from '@/components/ui/Field';
@@ -54,7 +53,7 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
   return (
     <SettingsLayout
       title="Fiksne obaveze"
-      description="Obaveze stvaraju očekivane stavke. Stvarni trošak nastaje tek kada označite plaćanje."
+      description="Redovni računi i rate. Novac se skida sa računa tek kad ih označite kao plaćene."
       action={
         <Button
           onClick={() => {
@@ -63,48 +62,44 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
             );
             setError('');
           }}
-          aria-label="Nova fiksna obaveza"
         >
           <Plus size={18} /> Nova obaveza
         </Button>
       }
     >
       {snapshot.commitments.length ? (
-        <Card className="divide-y p-0">
+        <div className="divide-y border-y">
           {snapshot.commitments.map((commitment) => (
             <button
               key={commitment.id}
-              className={`finance-row px-4 ${!commitment.active ? 'opacity-55' : ''}`}
+              className="finance-row"
               onClick={() => {
                 setDetails(commitment);
                 setError('');
               }}
               aria-label={`Detalji obaveze ${commitment.name}`}
             >
-              <ReceiptText size={20} className="shrink-0 text-muted" />
               <span className="min-w-0 flex-1">
-                <span className="block break-words text-sm font-bold">{commitment.name}</span>
-                <span className="mt-1 block text-xs text-muted">
+                <span className="block break-words font-bold">{commitment.name}</span>
+                <span className="mt-1 block text-sm text-muted">
                   {commitment.frequency === 'monthly'
-                    ? `Mesečno · dan ${commitment.dueDay}`
+                    ? `Svakog ${commitment.dueDay}. u mesecu`
                     : commitment.frequency === 'weekly'
                       ? 'Nedeljno'
                       : 'Godišnje'}
-                  {!commitment.active ? ' · neaktivno' : ''}
-                </span>
-                <span className="money mt-1 block text-sm font-semibold">
-                  {formatRsd(commitment.amount)}
+                  {!commitment.active ? ' · pauzirano' : ''}
                 </span>
               </span>
+              <span className="money shrink-0 font-semibold">{formatRsd(commitment.amount)}</span>
               <ChevronRight size={18} className="shrink-0 text-muted" />
             </button>
           ))}
-        </Card>
+        </div>
       ) : (
         <EmptyState
           icon={ReceiptText}
           title="Nema fiksnih obaveza"
-          description="Dodajte poznate račune i rate; nijedna stvarna transakcija neće biti kreirana unapred."
+          description="Dodajte račune i rate koje redovno plaćate."
         />
       )}
 
@@ -112,7 +107,6 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
         open={Boolean(details)}
         onOpenChange={(open) => !open && setDetails(null)}
         title={details?.name ?? 'Obaveza'}
-        description="Plan i plaćanja"
       >
         {details ? (
           <div className="grid gap-4">
@@ -137,6 +131,9 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
                       <strong>{o.paidTransactionId ? 'Plaćeno' : 'Čeka plaćanje'}</strong>
                     </p>
                   ))}
+                  {next && !current.includes(next) ? (
+                    <p className="text-sm text-muted">Sledeće plaćanje: {formatDate(next.date)}</p>
+                  ) : null}
                   {next ? (
                     <Button
                       size="lg"
@@ -148,7 +145,7 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
                       Označi kao plaćeno
                     </Button>
                   ) : (
-                    <p className="text-sm text-muted">Nema narednih neplaćenih termina.</p>
+                    <p className="text-sm text-muted">Nema narednih plaćanja.</p>
                   )}
                 </>
               );
@@ -170,7 +167,7 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
                 setDetails(null);
               }}
             >
-              Obriši plan obaveze
+              Obriši obavezu
             </Button>
           </div>
         ) : null}
@@ -288,13 +285,13 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
                 onChange={(event) => setEditing({ ...editing, notes: event.target.value })}
               />
             </Field>
-            <label className="flex min-h-12 items-center gap-3 rounded-xl border px-3">
+            <label className="flex min-h-12 items-center gap-3 rounded-xl border px-3 py-2">
               <input
                 type="checkbox"
                 checked={editing.active}
                 onChange={(event) => setEditing({ ...editing, active: event.target.checked })}
               />
-              <span className="text-sm font-semibold">Aktivna obaveza</span>
+              <span className="text-sm font-semibold">Uključi u plan</span>
             </label>
             {error ? (
               <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">
@@ -320,7 +317,7 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
                   setEditing(null);
                 }}
               >
-                <Trash2 size={17} /> Obriši plan obaveze
+                <Trash2 size={17} /> Obriši obavezu
               </Button>
             ) : null}
           </form>
@@ -329,15 +326,15 @@ export const CommitmentsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) 
       <ConfirmDialog
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title="Obrisati plan obaveze?"
-        description="Već kreirane stvarne transakcije ostaju u istoriji. Buduće očekivane stavke više neće nastajati."
+        title={`Obrisati obavezu „${deleting?.name ?? ''}“?`}
+        description="Više se neće pojavljivati u planu. Ako ste je već plaćali, te transakcije ostaju, a obaveza se samo pauzira."
         danger
-        confirmLabel="Obriši"
+        confirmLabel="Obriši obavezu"
         onConfirm={async () => {
           if (!deleting) return;
           await deleteCommitment(deleting.id);
           setDeleting(null);
-          success('Plan obaveze je obrisan.');
+          success('Obaveza je uklonjena iz plana.');
         }}
       />
     </SettingsLayout>

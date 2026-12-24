@@ -5,7 +5,6 @@ import { deletePreset, savePreset } from '@/db/commands';
 import { createId } from '@/lib/id';
 import { formatRsd, parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, Input, Select } from '@/components/ui/Field';
@@ -39,13 +38,12 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       description="Za ono što često upisujete. Sačuvajte račun, kategoriju i iznos, pa unos traje nekoliko dodira."
       action={
         <Button
-          size="icon"
           onClick={() =>
             setEditing(newPreset(presets.length, snapshot.settingsRecord.defaultAccountId))
           }
           aria-label="Nova prečica za brzi unos"
         >
-          <Plus />
+          <Plus size={18} /> Nova prečica
         </Button>
       }
     >
@@ -55,26 +53,29 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         </p>
       ) : null}
       {presets.length ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <div className="divide-y border-y">
           {presets.map((preset) => (
-            <Card key={preset.id} className={!preset.active ? 'opacity-55' : ''}>
-              <div className="flex items-start justify-between">
-                <span className="text-2xl">{preset.emoji}</span>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={() => setEditing(preset)}
-                  aria-label={`Izmeni ${preset.name}`}
-                >
-                  <Edit3 size={17} />
-                </Button>
+            <div
+              key={preset.id}
+              className={`flex items-center gap-3 py-3 ${!preset.active ? 'opacity-55' : ''}`}
+            >
+              <span className="w-9 shrink-0 text-center text-xl">{preset.emoji}</span>
+              <div className="min-w-0 flex-1">
+                <p className="break-words font-bold">{preset.name}</p>
+                <p className="mt-0.5 text-sm text-muted">
+                  {preset.type === 'income' ? 'Prihod' : 'Trošak'} ·{' '}
+                  {preset.amount ? formatRsd(preset.amount) : 'iznos se unosi'}
+                </p>
               </div>
-              <p className="mt-3 font-bold">{preset.name}</p>
-              <p className="mt-1 text-xs text-muted">
-                {preset.type === 'income' ? 'Prihod' : 'Trošak'} ·{' '}
-                {preset.amount ? formatRsd(preset.amount) : 'iznos se unosi'}
-              </p>
-            </Card>
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={() => setEditing(preset)}
+                aria-label={`Izmeni ${preset.name}`}
+              >
+                <Edit3 size={17} />
+              </Button>
+            </div>
           ))}
         </div>
       ) : (

@@ -16,10 +16,10 @@ describe('category kind control', () => {
       </MemoryRouter>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Izmeni Trošak' }));
-    expect(screen.getByLabelText(/^Tip/)).toBeDisabled();
-    expect(screen.getByText(/Tip se ne može promeniti/)).toBeVisible();
+    expect(screen.getByLabelText(/^Vrsta/)).toBeDisabled();
+    expect(screen.getByText(/Vrsta ne može da se promeni/)).toBeVisible();
 
     fireEvent.click(screen.getByRole('button', { name: 'Izmeni Prihod', hidden: true }));
-    expect(screen.getByLabelText(/^Tip/)).toBeEnabled();
+    expect(screen.getByLabelText(/^Vrsta/)).toBeEnabled();
   });
 });

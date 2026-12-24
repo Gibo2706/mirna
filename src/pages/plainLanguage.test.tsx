@@ -9,16 +9,22 @@ import { AIPlanManager } from '@/features/ai-plan/AIPlanManager';
 import { parsePlanBlueprint } from '@/features/ai-plan/blueprint';
 import { BlueprintWorkflow } from '@/features/ai-plan/BlueprintWorkflow';
 import { parsePlanPatch } from '@/features/ai-plan/patch';
+import { BudgetsManager } from '@/features/budgets/BudgetsManager';
+import { CategoriesManager } from '@/features/categories/CategoriesManager';
+import { CommitmentsManager } from '@/features/commitments/CommitmentsManager';
+import { DebtsManager } from '@/features/debts/DebtsManager';
 import { EventsManager } from '@/features/events/EventsManager';
 import { createBackupEnvelope } from '@/features/export/backup';
 import { DataManager } from '@/features/export/DataManager';
+import { ScenariosManager } from '@/features/forecast/ScenariosManager';
+import { PlannedIncomeManager } from '@/features/income/PlannedIncomeManager';
 import { OnboardingPage } from '@/features/onboarding/OnboardingPage';
 import { ProductTour } from '@/features/onboarding/ProductTour';
 import { AboutManager } from '@/features/settings/AboutManager';
 import { AppearanceManager } from '@/features/settings/AppearanceManager';
 import { HelpManager } from '@/features/settings/HelpManager';
 import { PresetsManager } from '@/features/transactions/PresetsManager';
-import { emptyFinanceData, settings } from '@/tests/factories';
+import { emptyFinanceData, monthlyCommitment, settings } from '@/tests/factories';
 import { MorePage } from './MorePage';
 
 const snapshot: FinanceSnapshot = { ...emptyFinanceData(), settingsRecord: settings };
@@ -288,5 +294,147 @@ describe('plain errors when copying, restoring and planning with AI', () => {
         }),
       ),
     ).toThrow(/^Izmena 1: nedostaje/);
+  });
+});
+
+describe('plain language on the plan screens', () => {
+  const createdAt = '2026-07-01T00:00:00.000Z';
+  const planned: FinanceSnapshot = {
+    ...snapshot,
+    commitments: [{ ...monthlyCommitment, active: false }],
+    debts: [
+      {
+        id: 'debt',
+        creditor: 'Poverilac A',
+        originalAmount: 5_000,
+        priority: 'high',
+        status: 'open',
+        paymentOverrides: {},
+        createdAt,
+      },
+    ],
+    debtPayments: [
+      {
+        id: 'payment',
+        debtId: 'debt',
+        amount: 1_000,
+        date: '2026-07-15',
+        source: 'external',
+        createdAt,
+      },
+    ],
+    variableBudgets: [
+      {
+        id: 'budget',
+        name: 'Hrana',
+        defaultAmount: 20_000,
+        categoryId: 'expense',
+        overrides: { '2026-08': 25_000 },
+        active: true,
+        createdAt,
+      },
+    ],
+    salaryScenarios: [
+      {
+        id: 'scenario',
+        name: 'Veća plata',
+        monthlyAmount: 90_000,
+        startMonth: '2032-08',
+        createdAt,
+      },
+    ],
+    plannedIncomes: [
+      {
+        id: 'salary',
+        name: 'Plata',
+        amount: 80_000,
+        categoryId: 'income',
+        accountId: 'checking',
+        frequency: 'monthly',
+        startDate: '2026-07-01',
+        expectedDay: 5,
+        active: true,
+        isPrimarySalary: true,
+        createdAt,
+      },
+    ],
+  };
+  const bookkeepingTerms =
+    /evidentir|očekivane stavke|stvarni (trošak|podaci|odliv)|primit[ak]k?|odliv|korekcij|istorij|originaln|primarn|bazn|izuze[tc]|nekorišćen|neaktivn|\d{4}-\d{2}\b/i;
+  const expectClear = () => {
+    expect(wordsOnScreen()).not.toMatch(internalTerms);
+    expect(wordsOnScreen()).not.toMatch(bookkeepingTerms);
+  };
+
+  it.each<[string, ReactElement, string, RegExp, string]>([
+    [
+      'debts',
+      <DebtsManager snapshot={planned} />,
+      'Novi dug',
+      /Izmeni dug prema/,
+      'Obrisati dug prema „Poverilac A“?',
+    ],
+    [
+      'commitments',
+      <CommitmentsManager snapshot={planned} />,
+      'Nova obaveza',
+      /Detalji obaveze/,
+      'Obrisati obavezu „Rata“?',
+    ],
+    [
+      'budgets',
+      <BudgetsManager snapshot={planned} />,
+      'Novi budžet',
+      /Detalji budžeta/,
+      'Obrisati budžet „Hrana“?',
+    ],
+    [
+      'categories',
+      <CategoriesManager snapshot={planned} />,
+      'Nova kategorija',
+      /Izmeni Trošak/,
+      'Obrisati kategoriju „Trošak“?',
+    ],
+    [
+      'scenarios',
+      <ScenariosManager snapshot={planned} />,
+      'Novi scenario',
+      /Izmeni Veća plata/,
+      'Obrisati scenario „Veća plata“?',
+    ],
+    [
+      'income',
+      <PlannedIncomeManager snapshot={planned} />,
+      'Novi planirani prihod',
+      /Izmeni Plata/,
+      'Obrisati planirani prihod „Plata“?',
+    ],
+  ])(
+    'names the main action and stays clear through %s',
+    (_name, element, action, item, question) => {
+      show(element);
+      expectClear();
+      expect(screen.getByRole('button', { name: action })).toHaveTextContent(action);
+      click(item);
+      expectClear();
+      if (screen.queryByRole('button', { name: 'Izmeni' })) {
+        click('Izmeni');
+        expectClear();
+      }
+      click(/^Obriši (dug|obavezu|budžet|kategoriju|scenario|prihod)$/);
+      expect(screen.getByRole('heading', { name: question })).toBeVisible();
+      expectClear();
+    },
+  );
+
+  it('shows the amount left before anything else about a debt', () => {
+    show(<DebtsManager snapshot={planned} />);
+    const row = screen.getByTestId('debt-row');
+    expect(row).toHaveTextContent(/^Poverilac A4\.000 RSDostalo da vratite/);
+    click('Zabeleži otplatu');
+    expectClear();
+    fireEvent.change(screen.getByLabelText('Ko je platio'), { target: { value: 'external' } });
+    expectClear();
+    expect(screen.getByRole('button', { name: 'Sačuvaj otplatu' })).toBeVisible();
   });
 });

@@ -8,7 +8,6 @@ import { createId } from '@/lib/id';
 import { currentMonthKey, formatDate, formatMonth, todayIso } from '@/lib/dates';
 import { formatRsd, parseIntegerInput } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Field, Input, Select, Textarea } from '@/components/ui/Field';
@@ -58,17 +57,15 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   return (
     <SettingsLayout
       title="Dugovi"
-      description="Lična uplata zajedno čuva stvarni trošak i povezanu istoriju otplate."
+      description="Koliko još dugujete i koliko ste već vratili."
       action={
         <Button
-          size="icon"
           onClick={() => {
             setEditing(newDebt());
             setError('');
           }}
-          aria-label="Novi dug"
         >
-          <Plus />
+          <Plus size={18} /> Novi dug
         </Button>
       }
     >
@@ -78,27 +75,21 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         </p>
       ) : null}
       {snapshot.debts.length ? (
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div className="max-w-2xl divide-y border-y">
           {snapshot.debts.map((debt) => {
             const progress = calculateDebtProgress(debt, snapshot.debtPayments);
             const currentMonth = currentMonthKey();
             const paymentState = getDebtStateAtMonth(debt, currentMonth, snapshot.debtPayments);
             return (
-              <Card key={debt.id}>
+              <section key={debt.id} className="py-5" data-testid="debt-row">
                 <div className="flex items-start gap-3">
-                  <span className="grid size-11 place-items-center rounded-2xl bg-danger-soft text-danger">
-                    <CircleDollarSign size={20} />
-                  </span>
-                  <div className="flex-1">
-                    <h2 className="font-bold">{debt.creditor}</h2>
-                    <p className="text-xs text-muted">
-                      Prioritet:{' '}
-                      {debt.priority === 'high'
-                        ? 'visok'
-                        : debt.priority === 'low'
-                          ? 'nizak'
-                          : 'srednji'}{' '}
-                      · {debt.status === 'paid' ? 'otplaćen' : 'aktivan'}
+                  <div className="min-w-0 flex-1">
+                    <h2 className="break-words font-bold">{debt.creditor}</h2>
+                    <p className="money mt-1 text-3xl font-extrabold">
+                      {formatRsd(progress.remaining)}
+                    </p>
+                    <p className="mt-1 text-sm text-muted">
+                      {debt.status === 'paid' ? 'dug je vraćen' : 'ostalo da vratite'}
                     </p>
                   </div>
                   <Button
@@ -113,27 +104,34 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                     <Edit3 size={17} />
                   </Button>
                 </div>
-                <div className="mt-4 flex items-end justify-between">
-                  <div>
-                    <p className="text-xs text-muted">Preostalo</p>
-                    <p className="money mt-1 text-xl font-extrabold">
-                      {formatRsd(progress.remaining)}
-                    </p>
-                  </div>
-                  <p className="text-sm font-bold text-accent">{progress.percentage}% otplaćeno</p>
-                </div>
-                <Progress className="mt-3" value={progress.percentage} />
-                <p className="mt-2 text-xs text-muted">
-                  Originalno {formatRsd(debt.originalAmount)}
+                <Progress
+                  className="mt-4"
+                  value={progress.percentage}
+                  label={`Vraćeno: ${debt.creditor}`}
+                />
+                <p className="mt-2 text-sm text-muted">
+                  Vraćeno {progress.percentage}% od {formatRsd(debt.originalAmount)} ·{' '}
+                  {debt.priority === 'high'
+                    ? 'visok prioritet'
+                    : debt.priority === 'low'
+                      ? 'nizak prioritet'
+                      : 'srednji prioritet'}
                 </p>
-                <div className="mt-3 rounded-xl bg-surface-2 p-3 text-xs">
-                  Plan ovog meseca {formatRsd(paymentState.planned)} · stvarno{' '}
-                  {formatRsd(paymentState.actual)} · preostalo{' '}
-                  <strong>{formatRsd(paymentState.remainingPlan)}</strong>
-                </div>
+                <dl className="mt-3 text-sm">
+                  {[
+                    ['Plan za ovaj mesec', paymentState.planned],
+                    ['Plaćeno ovog meseca', paymentState.actual],
+                    ['Još za ovaj mesec', paymentState.remainingPlan],
+                  ].map(([label, value]) => (
+                    <div key={label} className="flex justify-between gap-4 py-1">
+                      <dt className="text-muted">{label}</dt>
+                      <dd className="money font-semibold">{formatRsd(Number(value))}</dd>
+                    </div>
+                  ))}
+                </dl>
                 {progress.remaining > 0 ? (
                   <Button
-                    className="mt-4 w-full"
+                    className="mt-4 w-full sm:w-auto"
                     variant="secondary"
                     onClick={() => {
                       setRepaying(debt);
@@ -146,10 +144,10 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                       repaymentSavingRef.current = false;
                     }}
                   >
-                    Evidentiraj otplatu
+                    Zabeleži otplatu
                   </Button>
                 ) : null}
-              </Card>
+              </section>
             );
           })}
         </div>
@@ -157,7 +155,7 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         <EmptyState
           icon={CircleDollarSign}
           title="Nema dugova"
-          description="Dodajte dug prema osobi i pratite svaku otplatu."
+          description="Dodajte dug i pratite koliko vam je ostalo da vratite."
         />
       )}
 
@@ -189,7 +187,14 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 onChange={(event) => setEditing({ ...editing, creditor: event.target.value })}
               />
             </Field>
-            <Field label="Originalni iznos">
+            <Field
+              label="Početni dug"
+              hint={
+                snapshot.debtPayments.some((payment) => payment.debtId === editing.id)
+                  ? 'Ne može da se menja jer na ovaj dug već postoje uplate.'
+                  : undefined
+              }
+            >
               <Input
                 inputMode="numeric"
                 disabled={snapshot.debtPayments.some((payment) => payment.debtId === editing.id)}
@@ -234,7 +239,7 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   }}
                 />
               </Field>
-              <Field label="Dan plana">
+              <Field label="Dan otplate u mesecu">
                 <Input
                   type="number"
                   min={1}
@@ -249,10 +254,11 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 />
               </Field>
             </div>
-            <div className="rounded-2xl bg-surface-2 p-4">
-              <p className="font-bold">Plan otplate — narednih 6 meseci</p>
-              <p className="mt-1 text-xs text-muted">
-                Prazno koristi podrazumevani plan. Unesite 0 da preskočite mesec.
+            <div className="border-y py-4">
+              <h3 className="font-bold">Otplata u narednih 6 meseci</h3>
+              <p className="mt-1 text-sm leading-6 text-muted">
+                Ako mesec ostavite prazan, važi planirana mesečna otplata. Unesite 0 da ga
+                preskočite.
               </p>
               <div className="mt-4 grid gap-3">
                 {paymentMonths.map((month) => (
@@ -347,8 +353,8 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         title={`Otplata — ${repaying?.creditor ?? ''}`}
         description={
           paymentSource === 'self'
-            ? 'Lična uplata je stvarni odliv sa računa i ulazi u troškove.'
-            : 'Spoljna uplata smanjuje dug bez promene vaših računa i troškova.'
+            ? 'Novac se skida sa vašeg računa i beleži kao trošak.'
+            : 'Dug se smanjuje, a vaši računi i troškovi ostaju isti.'
         }
       >
         {repaying ? (
@@ -371,7 +377,7 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                     notes: notes || undefined,
                   });
                   setRepaying(null);
-                  success('Otplata je evidentirana.');
+                  success('Otplata je zabeležena.');
                 } catch (caught) {
                   setError(caught instanceof Error ? caught.message : 'Otplata nije sačuvana.');
                   repaymentSavingRef.current = false;
@@ -385,8 +391,8 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 value={paymentSource}
                 onChange={(event) => setPaymentSource(event.target.value as 'self' | 'external')}
               >
-                <option value="self">Ja — sa mog računa</option>
-                <option value="external">Druga osoba — korekcija duga</option>
+                <option value="self">Ja, sa svog računa</option>
+                <option value="external">Neko drugi</option>
               </Select>
             </Field>
             <Field label="Iznos">
@@ -446,11 +452,7 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 (paymentSource === 'self' && (!accountId || !debtCategoryId))
               }
             >
-              {repaymentSaving
-                ? 'Čuvam…'
-                : paymentSource === 'self'
-                  ? 'Sačuvaj otplatu'
-                  : 'Sačuvaj korekciju duga'}
+              {repaymentSaving ? 'Čuvam…' : 'Sačuvaj otplatu'}
             </Button>
           </form>
         ) : null}
@@ -458,10 +460,10 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       <ConfirmDialog
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title="Obrisati dug?"
-        description="Dug može biti obrisan samo ako nema istoriju uplata."
+        title={`Obrisati dug prema „${deleting?.creditor ?? ''}“?`}
+        description="Možete obrisati samo dug na koji još ništa nije uplaćeno."
         danger
-        confirmLabel="Obriši"
+        confirmLabel="Obriši dug"
         onConfirm={async () => {
           if (!deleting) return;
           try {
@@ -482,7 +484,7 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         title={`Obrisati uplatu od ${formatRsd(deletingPayment?.amount ?? 0)}?`}
         description={`Dug prema „${
           snapshot.debts.find((debt) => debt.id === deletingPayment?.debtId)?.creditor ?? ''
-        }” povećaće se za taj iznos. Stanja vaših računa ostaju ista.`}
+        }“ povećaće se za taj iznos. Stanja vaših računa ostaju ista.`}
         danger
         confirmLabel="Obriši uplatu"
         onConfirm={async () => {
