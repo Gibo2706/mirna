@@ -119,7 +119,9 @@ const ToastItem = ({
         </button>
       ) : null}
       <button
-        className="pointer-events-auto -my-2 -mr-2 grid size-11 shrink-0 place-items-center rounded-full focus-visible:outline-background!"
+        className="pointer-events-auto -my-2 -mr-2 grid size-11 shrink-0 place-items-center rounded-full focus-visible:outline-background! disabled:opacity-45"
+        // Closing now would hide the outcome, and a failure must be seen.
+        disabled={running}
         onClick={() => onRemove(id)}
         aria-label="Zatvori obaveštenje"
       >

@@ -306,10 +306,7 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                         variant="ghost"
                         className="text-danger"
                         aria-label={`Obriši uplatu od ${formatRsd(payment.amount)}, ${formatDate(payment.date)}`}
-                        onClick={() => {
-                          setDeletingPayment(payment);
-                          setEditing(null);
-                        }}
+                        onClick={() => setDeletingPayment(payment)}
                       >
                         <Trash2 size={17} /> Obriši uplatu
                       </Button>
@@ -335,10 +332,7 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 type="button"
                 variant="ghost"
                 className="text-danger"
-                onClick={() => {
-                  setDeleting(editing);
-                  setEditing(null);
-                }}
+                onClick={() => setDeleting(editing)}
               >
                 <Trash2 size={17} /> Obriši dug
               </Button>
@@ -478,6 +472,7 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             return;
           }
           setDeleting(null);
+          setEditing(null);
           success('Dug je obrisan.');
         }}
       />
@@ -493,6 +488,8 @@ export const DebtsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
         onConfirm={async () => {
           if (!deletingPayment) return;
           await deleteExternalDebtPayment(deletingPayment.id);
+          // The debt is open again; the draft kept below must not bring the old status back.
+          setEditing((current) => current && { ...current, status: 'open' });
           success('Uplata je obrisana.');
         }}
       />

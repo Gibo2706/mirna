@@ -25,8 +25,12 @@ import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { SettingsLayout } from '@/components/SettingsLayout';
 import { useToast } from '@/components/ToastProvider';
+import { useLatestFile } from '@/lib/useLatestFile';
 import { formatByteSize } from '@/lib/format';
 import { backupAge } from './backupAge';
+
+const copyDate = ({ envelope }: ImportPreview): string =>
+  new Date(envelope.exportedAt).toLocaleString('sr-Latn-RS');
 
 export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const { success } = useToast();
@@ -51,7 +55,9 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [importError, setImportError] = useState('');
-  const [confirmImport, setConfirmImport] = useState(false);
+  /** Exactly the copy the confirmation describes. */
+  const [confirmedCopy, setConfirmedCopy] = useState<ImportPreview | null>(null);
+  const latestFile = useLatestFile();
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   if (connected && confirmReset) setConfirmReset(false);
@@ -206,19 +212,16 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
     if (!file) return;
     setImportError('');
     setPreview(null);
+    setConfirmedCopy(null);
     try {
-      const raw = await file.text().catch(() => {
-        throw new Error('Fajl nije pročitan. Izaberite ga ponovo.');
-      });
-      setPreview(parseBackup(raw));
+      const raw = await latestFile.read(file);
+      if (raw !== undefined) setPreview(parseBackup(raw));
     } catch (caught) {
       setImportError(
         caught instanceof Error && !(caught instanceof ZodError)
           ? caught.message
           : 'Ovaj fajl nije ispravna rezervna kopija. Izaberite drugi fajl iz aplikacije Mirna.',
       );
-    } finally {
-      if (inputRef.current) inputRef.current.value = '';
     }
   };
 
@@ -267,7 +270,11 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             type="file"
             accept=".json,.txt,application/json,text/plain"
             className="sr-only"
-            onChange={(event) => void readImport(event.target.files?.[0])}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              void readImport(file);
+            }}
           />
           <Button
             className="mt-4 w-full sm:w-auto"
@@ -284,9 +291,7 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
           {preview ? (
             <div className="mt-5">
               <h3 className="font-bold">Kopija je ispravna</h3>
-              <p className="mt-1 text-sm text-muted">
-                Napravljena {new Date(preview.envelope.exportedAt).toLocaleString('sr-Latn-RS')}
-              </p>
+              <p className="mt-1 text-sm text-muted">Napravljena {copyDate(preview)}</p>
               <dl className="mt-3 divide-y border-y text-sm">
                 {[
                   ['Računi', preview.counts.accounts],
@@ -305,7 +310,7 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
               <Button
                 className="mt-4 w-full sm:w-auto"
                 variant="danger"
-                onClick={() => setConfirmImport(true)}
+                onClick={() => setConfirmedCopy(preview)}
               >
                 Zameni postojeće podatke
               </Button>
@@ -472,22 +477,22 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       </div>
 
       <ConfirmDialog
-        open={confirmImport}
-        onOpenChange={setConfirmImport}
+        open={Boolean(confirmedCopy)}
+        onOpenChange={(open) => !open && setConfirmedCopy(null)}
         title="Zameniti sve postojeće podatke?"
-        description={
+        description={`${confirmedCopy ? `Kopija je napravljena ${copyDate(confirmedCopy)}. ` : ''}${
           connected
             ? 'Rezervna kopija će zameniti podatke na ovom uređaju. Izmene se prenose i na povezane uređaje.'
             : 'Rezervna kopija će zameniti sve podatke na ovom uređaju. Ako vraćanje ne uspe, ništa se ne menja.'
-        }
+        }`}
         danger
         confirmLabel="Zameni podatke"
         onConfirm={async () => {
-          if (!preview) return;
+          if (!confirmedCopy) return;
           try {
-            await replaceWithBackup(preview);
+            await replaceWithBackup(confirmedCopy);
             setPreview(null);
-            setConfirmImport(false);
+            setConfirmedCopy(null);
             success('Podaci su vraćeni iz rezervne kopije.');
           } catch (caught) {
             const where = disconnectHere ? 'na dnu ove strane' : 'u odeljku „Sinhronizacija“';
@@ -500,7 +505,7 @@ export const DataManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                       : ''
                   }`,
             );
-            setConfirmImport(false);
+            setConfirmedCopy(null);
           }
         }}
       />
