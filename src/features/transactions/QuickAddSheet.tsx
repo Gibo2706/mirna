@@ -119,9 +119,8 @@ export const QuickAddSheet = ({
     setPreset(item);
     setType(item.type);
     setAmount(item.amount ?? 0);
-    setAccountId(
-      item.defaultAccountId ?? snapshot.settingsRecord.defaultAccountId ?? accounts[0]?.id ?? '',
-    );
+    // A shortcut without an account says "Biram pri unosu", so the form asks.
+    setAccountId(item.defaultAccountId ?? '');
     setCategoryId(item.categoryId ?? '');
     setDescription(item.name === 'Drugo' ? '' : item.name);
     setError('');
@@ -226,7 +225,8 @@ export const QuickAddSheet = ({
             <Button
               variant="primary"
               className="mt-4 w-full"
-              onClick={() =>
+              onClick={() => {
+                reset();
                 setPreset({
                   id: 'manual',
                   name: 'Druga transakcija',
@@ -234,8 +234,8 @@ export const QuickAddSheet = ({
                   type: 'expense',
                   position: 99,
                   active: true,
-                })
-              }
+                });
+              }}
             >
               Druga transakcija
             </Button>
@@ -365,7 +365,7 @@ export const QuickAddSheet = ({
             </div>
             {repeat ? null : (
               <Button type="button" variant="ghost" onClick={() => setPreset(null)}>
-                <WalletCards size={18} /> Nazad na presete
+                <WalletCards size={18} /> Nazad na prečice
               </Button>
             )}
           </form>

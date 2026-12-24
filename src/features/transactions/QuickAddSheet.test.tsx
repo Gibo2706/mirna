@@ -62,8 +62,11 @@ it('does not go through the ledger while closed', () => {
 });
 
 describe('Quick Add with archived choices', () => {
-  it('asks for an account when the default one is archived', async () => {
-    show({ accounts: [archive(checking), cash, savings] });
+  it('asks for an account when the one in the shortcut is archived and saves the new choice', async () => {
+    show({
+      accounts: [archive(checking), cash, savings],
+      presets: [{ ...coffee, defaultAccountId: checking.id }],
+    });
     choosePreset();
 
     expect(screen.getByLabelText(/^Račun/)).toHaveValue('');
@@ -97,11 +100,37 @@ describe('Quick Add with archived choices', () => {
   });
 });
 
+describe('Quick Add account', () => {
+  it('asks when the shortcut says to choose on entry', () => {
+    show({});
+    choosePreset();
+    expect(screen.getByLabelText(/^Račun/)).toHaveValue('');
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('starts another transaction clean after going back from a shortcut', () => {
+    show({});
+    choosePreset();
+    fireEvent.click(screen.getByRole('button', { name: 'Nazad na prečice' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Druga transakcija' }));
+    expect(screen.getByLabelText(/^Račun/)).toHaveValue(checking.id);
+    expect(screen.getByLabelText(/^Opis/)).toHaveValue('');
+    expect(screen.getByLabelText(/^Iznos/)).toHaveValue('');
+  });
+
+  it('asks when the default account is archived', () => {
+    show({ accounts: [archive(checking), cash] });
+    fireEvent.click(screen.getByRole('button', { name: 'Druga transakcija' }));
+    expect(screen.getByLabelText(/^Račun/)).toHaveValue('');
+    expect(screen.getByText('Raniji račun je arhiviran. Izaberite drugi.')).toBeVisible();
+  });
+});
+
 describe('Quick Add with a future date', () => {
   const notice = 'Datum je u budućnosti, ali se iznos odmah računa u stanje.';
 
   it('says that the amount counts immediately and still allows saving', () => {
-    show({});
+    show({ presets: [{ ...coffee, defaultAccountId: checking.id }] });
     choosePreset();
     expect(screen.queryByText(notice)).not.toBeInTheDocument();
 

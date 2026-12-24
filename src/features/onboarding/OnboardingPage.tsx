@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Field, Input, Select } from '@/components/ui/Field';
 import { parseIntegerInput } from '@/lib/format';
+import { useLatestFile } from '@/lib/useLatestFile';
 import { parseBackup, replaceWithBackup, type ImportPreview } from '@/features/export/backup';
 import { BlueprintWorkflow } from '@/features/ai-plan/BlueprintWorkflow';
 import { genericCategories, initializeGenericSetup, type GenericSetupInput } from './genericSetup';
@@ -66,6 +67,7 @@ export const OnboardingPage = ({
 }) => {
   const navigate = useNavigate();
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const latestFile = useLatestFile();
   const hasPendingSetup = Boolean(
     snapshot &&
     (snapshot.accounts.length ||
@@ -155,6 +157,23 @@ export const OnboardingPage = ({
     } catch {
       setError('Podešavanje nije završeno. Pokušajte ponovo.');
       setSaving(false);
+    }
+  };
+
+  const chooseCopy = async (file: File) => {
+    setError('');
+    setBackupPreview(null);
+    let content: string | undefined;
+    try {
+      content = await latestFile.read(file);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Fajl nije pročitan.');
+    }
+    if (content === undefined) return;
+    try {
+      setBackupPreview(parseBackup(content));
+    } catch (caught) {
+      setError(describeCopyError(caught));
     }
   };
 
@@ -586,21 +605,15 @@ export const OnboardingPage = ({
           className="sr-only"
           onChange={(event) => {
             const file = event.target.files?.[0];
-            if (!file) return;
-            setError('');
-            void file
-              .text()
-              .then((content) => setBackupPreview(parseBackup(content)))
-              .catch((caught) => setError(describeCopyError(caught)))
-              .finally(() => {
-                if (backupInputRef.current) backupInputRef.current.value = '';
-              });
+            event.target.value = '';
+            if (file) void chooseCopy(file);
           }}
         />
         <Button
           className="mt-7 w-full"
           size="lg"
           variant="outline"
+          disabled={saving}
           onClick={() => backupInputRef.current?.click()}
         >
           <FileInput size={18} /> Izaberi rezervnu kopiju

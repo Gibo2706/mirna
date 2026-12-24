@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '@/components/ToastProvider';
-import { saveTransaction } from '@/db/commands';
+import { deleteTransaction, saveTransaction } from '@/db/commands';
 import type { Category, FinanceSnapshot, LedgerTransaction } from '@/domain/types';
 import { todayIso } from '@/lib/dates';
 import {
@@ -79,7 +79,7 @@ const openRepeat = (description: string) => {
   return within(screen.getByRole('dialog', { name: 'Ponovi transakciju' }));
 };
 
-beforeEach(() => vi.mocked(saveTransaction).mockClear());
+beforeEach(() => vi.clearAllMocks());
 
 describe('finding a transaction', () => {
   it('groups rows under one heading per day', () => {
@@ -259,6 +259,15 @@ describe('open details', () => {
     expect(screen.getByRole('button', { name: 'Ponovi' })).toBeEnabled();
   });
 
+  it('treats an unfinished amount as an unsaved edit', () => {
+    show([market]);
+    openMarket();
+    fireEvent.change(screen.getByLabelText(/^Iznos/), { target: { value: '12,50' } });
+    expect(screen.getByRole('button', { name: 'Ponovi' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/^Iznos/), { target: { value: '4850' } });
+    expect(screen.getByRole('button', { name: 'Ponovi' })).toBeEnabled();
+  });
+
   it('stops offering edit and repeat once the record becomes linked', () => {
     const { rerender } = show([market]);
     openMarket();
@@ -284,10 +293,117 @@ describe('open details', () => {
     rerender(page([{ ...market, notes: 'Sa drugog uređaja' }]));
     expect(screen.getByLabelText('Beleška')).toHaveValue('Sa drugog uređaja');
     fireEvent.click(screen.getByRole('button', { name: 'Sačuvaj izmene' }));
-    expect(saveTransaction).toHaveBeenCalledExactlyOnceWith({
-      ...market,
-      amount: 5_000,
-      notes: 'Sa drugog uređaja',
+    const latest = { ...market, notes: 'Sa drugog uređaja' };
+    expect(saveTransaction).toHaveBeenCalledExactlyOnceWith({ ...latest, amount: 5_000 }, latest);
+  });
+});
+
+describe('a record that changes under an open confirmation', () => {
+  const changed = 'Transakcija je u međuvremenu promenjena. Pregledajte je ponovo.';
+  const bill = {
+    ...market,
+    id: 'bill',
+    amount: 500,
+    description: 'Račun za struju',
+    accountId: savings.id,
+  };
+  const funds = { accounts: [checking, { ...savings, openingBalance: 20_000 }] };
+  const linked = { ...bill, source: 'goal' as const, goalId: 'goal' };
+  const goal = {
+    id: 'goal',
+    name: 'More',
+    emoji: 'M',
+    targetAmount: 2_000,
+    linkedAccountId: savings.id,
+    plannedMonthlyContribution: 0,
+    contributionOverrides: {},
+    goalType: 'reserve' as const,
+    archived: false,
+    createdAt: checking.createdAt,
+  };
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  const openBill = () =>
+    fireEvent.click(screen.getByRole('button', { name: /^Detalji Račun za struju/ }));
+  const askToSave = () => {
+    openBill();
+    fireEvent.change(screen.getByLabelText('Iznos'), { target: { value: '600' } });
+    press('Sačuvaj izmene');
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+  };
+
+  it('saves exactly what was reviewed, together with the record it was based on', async () => {
+    show([bill], funds);
+    askToSave();
+    await act(() => {
+      press('Potvrdi i sačuvaj');
+      return Promise.resolve();
     });
+    expect(saveTransaction).toHaveBeenCalledExactlyOnceWith({ ...bill, amount: 600 }, bill);
+  });
+
+  it('keeps the confirmation when the ledger is read again without a change', () => {
+    const { rerender } = show([bill], funds);
+    askToSave();
+    rerender(page([{ ...bill }, salary], funds));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+  });
+
+  it('closes the savings confirmation and says why', () => {
+    const { rerender } = show([bill], funds);
+    askToSave();
+    rerender(page([{ ...bill, type: 'income', categoryId: incomeCategory.id }], funds));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(changed);
+
+    // Going back to what it was must not bring the old confirmation back.
+    rerender(page([bill], funds));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(saveTransaction).not.toHaveBeenCalled();
+  });
+
+  it('closes the savings confirmation when the savings themselves changed', () => {
+    const { rerender } = show([bill], funds);
+    askToSave();
+    rerender(page([bill, { ...transfer, date: '2026-07-01' }], funds));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Stanje štednje se u međuvremenu promenilo. Pregledajte transakciju ponovo.',
+    );
+  });
+
+  it('forgets the confirmation of a record that disappeared', () => {
+    const { rerender } = show([bill], funds);
+    askToSave();
+    rerender(page([salary], funds));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    press('Zatvori');
+    rerender(page([bill, salary], funds));
+    openBill();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Izmeni transakciju' })).toBeVisible();
+  });
+
+  it('returns to the details when the record to delete changed', () => {
+    const { rerender } = show([linked], { ...funds, goals: [goal] });
+    openBill();
+    press('Obriši transakciju');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('−500 RSD');
+    rerender(page([{ ...linked, amount: 9_000 }], { ...funds, goals: [goal] }));
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(changed);
+    expect(screen.getByLabelText('Iznos')).toHaveValue('9000');
+    expect(deleteTransaction).not.toHaveBeenCalled();
+  });
+
+  it('deletes only the reviewed record', async () => {
+    show([linked], { ...funds, goals: [goal] });
+    openBill();
+    press('Obriši transakciju');
+    await act(() => {
+      press('Obriši transakciju');
+      return Promise.resolve();
+    });
+    expect(deleteTransaction).toHaveBeenCalledExactlyOnceWith(linked.id, linked);
   });
 });

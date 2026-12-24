@@ -1,12 +1,33 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import type * as UiServices from '@/features/sync/ui-services';
 import type { SyncUiServices } from '@/features/sync/ui-services';
 
 vi.mock('@/db/queries', () => ({
   useFinanceSnapshot: () => null,
 }));
+
+const statusReads = vi.hoisted((): Promise<unknown>[] => []);
+// The real services, with their first read of the local status kept so that a test can outlast it.
+vi.mock('@/features/sync/ui-services', async (importOriginal) => {
+  const actual = await importOriginal<typeof UiServices>();
+  return {
+    ...actual,
+    createDefaultSyncUiServices: () => {
+      const services = actual.createDefaultSyncUiServices();
+      return {
+        ...services,
+        loadLocalStatus: () => {
+          const read = services.loadLocalStatus();
+          statusReads.push(read);
+          return read;
+        },
+      };
+    },
+  };
+});
 
 vi.mock('@/features/sync/SyncManager', () => ({
   SyncManager: ({ preOnboarding }: { preOnboarding?: boolean }) => (
@@ -25,7 +46,9 @@ describe('pre-onboarding sync route', () => {
     vi.stubEnv('VITE_MIRNA_APP_ENV', 'local');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // Ending earlier would let the provider finish the read after the test environment is gone.
+    await act(() => Promise.allSettled(statusReads.splice(0)));
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
@@ -39,6 +62,7 @@ describe('pre-onboarding sync route', () => {
 
     expect(await screen.findByRole('heading', { name: 'Test sync ulaz' })).toBeVisible();
     expect(screen.getByText('pre-onboarding')).toBeVisible();
+    expect(statusReads).toHaveLength(1);
   });
 
   it('does not construct a runtime or make sync requests when the feature is disabled', () => {

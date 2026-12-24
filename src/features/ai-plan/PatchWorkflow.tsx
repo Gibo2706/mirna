@@ -4,6 +4,7 @@ import type { FinanceSnapshot } from '@/domain/types';
 import { Button } from '@/components/ui/Button';
 import { Field, Textarea } from '@/components/ui/Field';
 import { useToast } from '@/components/ToastProvider';
+import { useLatestFile } from '@/lib/useLatestFile';
 import { copyText } from '@/features/export/backup';
 import { MAX_AI_PLAN_INPUT_BYTES } from './blueprint';
 import {
@@ -45,6 +46,7 @@ export const PatchWorkflow = ({
 }) => {
   const { success } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
+  const latestFile = useLatestFile();
   const [step, setStep] = useState<Step>('instructions');
   const [raw, setRaw] = useState('');
   const [prepared, setPrepared] = useState<PreparedPlanPatch | null>(null);
@@ -71,11 +73,12 @@ export const PatchWorkflow = ({
   };
 
   const validate = (value = raw) => {
+    latestFile.cancel();
     setError('');
+    setRaw(value);
     try {
       const patch = parsePlanPatch(value);
       const nextPrepared = preparePlanPatch(patch, snapshot);
-      setRaw(value);
       setPrepared(nextPrepared);
       setStep('preview');
     } catch (caught) {
@@ -84,6 +87,24 @@ export const PatchWorkflow = ({
           ? `Odgovor nije prihvaćen. Pošaljite ovu poruku u istom razgovoru i zatražite ispravku: „${caught.message}“`
           : 'Odgovor nije prihvaćen. Zatražite ispravljen odgovor u istom razgovoru.',
       );
+    }
+  };
+
+  // A chosen file replaces the previous answer even if it turns out to be unusable.
+  const chooseFile = async (file: File) => {
+    latestFile.cancel();
+    setError('');
+    setRaw('');
+    setPrepared(null);
+    if (file.size > MAX_AI_PLAN_INPUT_BYTES) {
+      setError('Fajl je prevelik. Može imati najviše 512 KB.');
+      return;
+    }
+    try {
+      const content = await latestFile.read(file);
+      if (content !== undefined) validate(content);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Fajl nije pročitan.');
     }
   };
 
@@ -148,7 +169,10 @@ export const PatchWorkflow = ({
           <Textarea
             className="min-h-72"
             value={raw}
-            onChange={(event) => setRaw(event.target.value)}
+            onChange={(event) => {
+              latestFile.cancel();
+              setRaw(event.target.value);
+            }}
             placeholder="Nalepite odgovor ovde"
           />
         </Field>
@@ -159,18 +183,8 @@ export const PatchWorkflow = ({
           className="sr-only"
           onChange={(event) => {
             const file = event.target.files?.[0];
-            if (!file) return;
-            if (file.size > MAX_AI_PLAN_INPUT_BYTES) {
-              setError('Fajl je prevelik. Može imati najviše 512 KB.');
-              if (fileRef.current) fileRef.current.value = '';
-              return;
-            }
-            void file
-              .text()
-              .then((content) => validate(content))
-              .finally(() => {
-                if (fileRef.current) fileRef.current.value = '';
-              });
+            event.target.value = '';
+            if (file) void chooseFile(file);
           }}
         />
         <div className="mt-4 grid gap-3 sm:grid-cols-2">

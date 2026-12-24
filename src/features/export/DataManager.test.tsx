@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ToastProvider } from '@/components/ToastProvider';
@@ -255,4 +255,43 @@ it('points to the local disconnect when an unreadable setup blocks even a small 
   expect(await screen.findByRole('alert')).toHaveTextContent(
     /netaknuti.*Isključi samo ovaj uređaj/,
   );
+});
+
+const copyWith = (accountCount: number, exportedAt: string) => {
+  const data = emptyFinanceData();
+  data.accounts = data.accounts.slice(0, accountCount);
+  return JSON.stringify({ ...backup.createBackupEnvelope(data), exportedAt });
+};
+
+it('ignores a slower file chosen earlier and restores the copy that was shown', async () => {
+  const replace = vi.spyOn(backup, 'replaceWithBackup').mockResolvedValue(undefined);
+  const { container } = show();
+  let finishFirst!: (raw: string) => void;
+  pickFile(container, () => new Promise((resolve) => (finishFirst = resolve)));
+  pickFile(container, () => Promise.resolve(copyWith(1, '2026-07-02T10:00:00.000Z')));
+  fireEvent.click(await screen.findByRole('button', { name: 'Zameni postojeće podatke' }));
+  expect(screen.getByRole('alertdialog')).toHaveTextContent(
+    new Date('2026-07-02T10:00:00.000Z').toLocaleString('sr-Latn-RS'),
+  );
+
+  await act(() => {
+    finishFirst(copyWith(2, '2026-07-01T10:00:00.000Z'));
+    return Promise.resolve();
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Zameni podatke' }));
+  await waitFor(() => expect(replace).toHaveBeenCalledTimes(1));
+  expect(replace.mock.calls[0][0].envelope.exportedAt).toBe('2026-07-02T10:00:00.000Z');
+});
+
+it('does not report a broken file that has been replaced by another choice', async () => {
+  const { container } = show();
+  let failFirst!: (reason: Error) => void;
+  pickFile(container, () => new Promise((_, reject) => (failFirst = reject)));
+  pickFile(container, () => Promise.resolve(copyWith(1, '2026-07-02T10:00:00.000Z')));
+  await screen.findByRole('button', { name: 'Zameni postojeće podatke' });
+  await act(() => {
+    failFirst(new Error('x'));
+    return Promise.resolve();
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
 });

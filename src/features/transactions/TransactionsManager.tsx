@@ -53,10 +53,36 @@ import { useToast } from '@/components/ToastProvider';
 
 const PAGE_SIZE = 100;
 
+const CHANGED = 'Transakcija je u međuvremenu promenjena. Pregledajte je ponovo.';
+
 interface OpenTransaction {
   id: string;
   edits: Partial<LedgerTransaction>;
+  /** A field holds text that is not a value yet, such as "12,50" for an amount. */
+  incomplete?: boolean;
 }
+
+/** What a confirmation shows. It covers only this, never what sync brings in afterwards. */
+interface Reviewed {
+  record: LedgerTransaction;
+  description: string;
+}
+
+const sameRecord = (left: LedgerTransaction, right: LedgerTransaction | undefined): boolean =>
+  right !== undefined &&
+  (
+    [...new Set([...Object.keys(left), ...Object.keys(right)])] as (keyof LedgerTransaction)[]
+  ).every((key) => left[key] === right[key]);
+
+const describeDeletion = (snapshot: FinanceSnapshot, transaction: LedgerTransaction): string => {
+  const archivedOwner = findArchivedOwner(snapshot, transaction);
+  return [
+    ...describeDeletionEffects(snapshot, transaction),
+    archivedOwner
+      ? `${archivedOwner}, pa se ovo brisanje ne može poništiti.`
+      : 'Odmah posle brisanja možete sve da vratite.',
+  ].join(' ');
+};
 
 const groupByDay = (transactions: LedgerTransaction[]) => {
   const days: { date: string; transactions: LedgerTransaction[] }[] = [];
@@ -71,8 +97,10 @@ const groupByDay = (transactions: LedgerTransaction[]) => {
 export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   const { success } = useToast();
   const [opened, setOpened] = useState<OpenTransaction | null>(null);
-  const [deleting, setDeleting] = useState<LedgerTransaction | null>(null);
-  const [confirmSave, setConfirmSave] = useState(false);
+  const [deleting, setDeleting] = useState<Reviewed | null>(null);
+  const [confirmingSave, setConfirmingSave] = useState<
+    (Reviewed & { edited: LedgerTransaction }) | null
+  >(null);
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState('');
@@ -155,26 +183,52 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
   const unsaved = Boolean(
     saved &&
     editing &&
-    (Object.keys(opened?.edits ?? {}) as (keyof LedgerTransaction)[]).some(
-      (key) => (editing[key] ?? '') !== (saved[key] ?? ''),
-    ),
+    (opened?.incomplete ||
+      (Object.keys(opened?.edits ?? {}) as (keyof LedgerTransaction)[]).some(
+        (key) => (editing[key] ?? '') !== (saved[key] ?? ''),
+      )),
   );
   const impacts = editing
     ? getProtectedSpendingImpacts(snapshot, editing, { replacingId: editing.id })
     : [];
-  const save = async () => {
-    if (!editing || !canEdit || busy.current) return;
+  const savingsNotice = protectedSpendingDescription(impacts);
+  // Our own write reaches the ledger before it is reported as done, so only look while idle.
+  if (confirmingSave && !saving) {
+    const recordChanged = !canEdit || !sameRecord(confirmingSave.record, saved);
+    if (recordChanged || confirmingSave.description !== savingsNotice) {
+      setConfirmingSave(null);
+      setError(
+        recordChanged
+          ? CHANGED
+          : 'Stanje štednje se u međuvremenu promenilo. Pregledajte transakciju ponovo.',
+      );
+    }
+  }
+  if (deleting && !saving) {
+    const { record } = deleting;
+    const current = ledger.find(({ id }) => id === record.id);
+    if (
+      !sameRecord(record, current) ||
+      deleting.description !== describeDeletion(snapshot, record)
+    ) {
+      setDeleting(null);
+      setOpened({ id: record.id, edits: {} });
+      setError(CHANGED);
+    }
+  }
+  const save = async (edited: LedgerTransaction, reviewed: LedgerTransaction) => {
+    if (busy.current) return;
     busy.current = true;
     setSaving(true);
     setError('');
     try {
-      await saveTransaction(editing);
+      await saveTransaction(edited, reviewed);
       setOpened(null);
-      setConfirmSave(false);
+      setConfirmingSave(null);
       success('Transakcija je izmenjena.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Izmena nije sačuvana.');
-      setConfirmSave(false);
+      setConfirmingSave(null);
     } finally {
       busy.current = false;
       setSaving(false);
@@ -182,7 +236,7 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
   };
   const remove = async (transaction: LedgerTransaction) => {
     const undoable = !findArchivedOwner(snapshot, transaction);
-    const deleted = await deleteTransaction(transaction.id);
+    const deleted = await deleteTransaction(transaction.id, transaction);
     const { description } = transaction;
     const shortened =
       description.length > 40 ? `${description.slice(0, 39).trimEnd()}…` : description;
@@ -206,7 +260,10 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
       findArchivedOwner(snapshot, transaction) ||
       describeDeletionEffects(snapshot, transaction).length
     ) {
-      setDeleting(transaction);
+      setDeleting({
+        record: transaction,
+        description: describeDeletion(snapshot, transaction),
+      });
       setOpened(null);
       return;
     }
@@ -223,7 +280,6 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
       setSaving(false);
     }
   };
-  const archivedOwner = deleting && findArchivedOwner(snapshot, deleting);
   const rowLabel = (transaction: LedgerTransaction) =>
     [
       `Detalji ${transaction.description}`,
@@ -421,11 +477,18 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
         {editing ? (
           <form
             className="grid gap-4"
+            // The field reports its own validity first, then the change bubbles up here.
+            onChange={(event) => {
+              const incomplete = !event.currentTarget.checkValidity();
+              setOpened((current) => current && { ...current, incomplete });
+            }}
             onSubmit={(event) => {
               event.preventDefault();
-              if (!canEdit) return;
-              if (impacts.length) setConfirmSave(true);
-              else void save();
+              if (!canEdit || !saved) return;
+              setError('');
+              if (impacts.length) {
+                setConfirmingSave({ record: saved, edited: editing, description: savingsNotice });
+              } else void save(editing, saved);
             }}
           >
             {saved && isRepeatable(saved) ? (
@@ -596,12 +659,14 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
       </Sheet>
 
       <ConfirmDialog
-        open={confirmSave && canEdit}
-        onOpenChange={setConfirmSave}
+        open={Boolean(confirmingSave)}
+        onOpenChange={(open) => !open && setConfirmingSave(null)}
         title="Potvrdi korišćenje štednje"
-        description={protectedSpendingDescription(impacts)}
+        description={confirmingSave?.description ?? ''}
         confirmLabel="Potvrdi i sačuvaj"
-        onConfirm={save}
+        onConfirm={() =>
+          confirmingSave ? save(confirmingSave.edited, confirmingSave.record) : undefined
+        }
         pending={saving}
         closeOnConfirm={false}
       />
@@ -610,25 +675,21 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
         onOpenChange={(open) => !open && setDeleting(null)}
         title={
           deleting
-            ? `Obrisati „${deleting.description}”, ${amountLabel(deleting)}?`
+            ? `Obrisati „${deleting.record.description}”, ${amountLabel(deleting.record)}?`
             : 'Obrisati transakciju?'
         }
-        description={
-          deleting
-            ? [
-                ...describeDeletionEffects(snapshot, deleting),
-                archivedOwner
-                  ? `${archivedOwner}, pa se ovo brisanje ne može poništiti.`
-                  : 'Odmah posle brisanja možete sve da vratite.',
-              ].join(' ')
-            : ''
-        }
+        description={deleting?.description ?? ''}
         danger
         confirmLabel="Obriši transakciju"
         onConfirm={async () => {
           if (!deleting) return;
-          await remove(deleting);
-          setDeleting(null);
+          setSaving(true);
+          try {
+            await remove(deleting.record);
+            setDeleting(null);
+          } finally {
+            setSaving(false);
+          }
         }}
       />
     </SettingsLayout>

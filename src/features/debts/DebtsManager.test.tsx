@@ -61,4 +61,40 @@ describe('external debt payment correction', () => {
     await waitFor(async () => expect(await db.debtPayments.count()).toBe(0));
     expect((await db.debts.get('debt'))?.status).toBe('open');
   });
+
+  const openDebt = () => {
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <DebtsManager snapshot={{ ...data, settingsRecord: settings }} />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Izmeni dug prema Poverilac A' }));
+    fireEvent.change(screen.getByLabelText('Kome dugujete'), { target: { value: 'Novo ime' } });
+  };
+
+  it.each([/Obriši uplatu od 5\.000/, 'Obriši dug'])(
+    'keeps the draft when deleting with %s is cancelled',
+    async (name) => {
+      openDebt();
+      fireEvent.click(screen.getByRole('button', { name }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Otkaži' }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(screen.getByLabelText('Kome dugujete')).toHaveValue('Novo ime');
+    },
+  );
+
+  it('saves the draft after the payment that closed the debt is deleted', async () => {
+    openDebt();
+    fireEvent.click(screen.getByRole('button', { name: /Obriši uplatu od 5\.000/ }));
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Obriši uplatu' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Sačuvaj dug' }));
+    await waitFor(async () =>
+      expect(await db.debts.get('debt')).toMatchObject({ creditor: 'Novo ime', status: 'open' }),
+    );
+  });
 });

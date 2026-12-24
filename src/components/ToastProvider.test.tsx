@@ -112,6 +112,21 @@ describe('toast', () => {
     expect(screen.getByText('Vraćeno: Kafa')).toBeVisible();
   });
 
+  it('cannot be closed while the action runs, so a failure is always shown', async () => {
+    focusedBy(false);
+    let refuse: (reason: Error) => void = () => undefined;
+    show(undoAction(vi.fn(() => new Promise<string>((_, reject) => (refuse = reject)))));
+    fireEvent.click(undo());
+    const close = screen.getByRole('button', { name: 'Zatvori obaveštenje' });
+    expect(close).toBeDisabled();
+    fireEvent.click(close);
+    refuse(new Error('Vraćanje nije uspelo.'));
+    await pass(0);
+    expect(screen.getByRole('status')).toHaveTextContent('Vraćanje nije uspelo.');
+    fireEvent.click(screen.getByRole('button', { name: 'Zatvori obaveštenje' }));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('explains a refused action and leaves time to read it', async () => {
     show(undoAction(vi.fn(() => Promise.reject(new Error('Obaveza je ponovo plaćena.')))));
     fireEvent.click(undo());
