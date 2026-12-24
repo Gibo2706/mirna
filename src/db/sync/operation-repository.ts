@@ -781,178 +781,162 @@ export class SyncOperationRepository {
     ) {
       throw new LocalOperationStateError('Primljena mutation grupa nije kompletna.');
     }
-    return this.database.transaction(
-      'rw',
-      [
-        ...financeTables(this.database),
-        this.database.syncEntityStates,
-        this.database.syncFrontier,
-        this.database.syncInbox,
-        this.database.syncOutbox,
-        this.database.syncConflicts,
-      ],
-      async () => {
-        const now = this.now().toISOString();
-        const vaultId = setup.vault.vaultId;
-        const workingStates = new Map<string, SyncEntityStateRecord>();
-        const workingValues = new Map<string, EntityValue | null>();
-        const proposals: Array<{
-          operation: SyncOperationV1;
-          step: RemoteStep;
-          current: SyncEntityStateRecord | null;
-          localValue: { id: string } | undefined;
-          resolvedConflicts: readonly SyncConflictRecord[];
-          accepted: boolean;
-        }> = [];
-        const unsent = new Set(
-          (await this.database.syncOutbox.where('vaultId').equals(vaultId).toArray()).map(
-            (record) => entityKey(record.entityType, record.entityId),
+    return this.database.transaction('rw', this.#remoteApplyTables(), async () => {
+      const now = this.now().toISOString();
+      const vaultId = setup.vault.vaultId;
+      const workingStates = new Map<string, SyncEntityStateRecord>();
+      const workingValues = new Map<string, EntityValue | null>();
+      const proposals: Array<{
+        operation: SyncOperationV1;
+        step: RemoteStep;
+        current: SyncEntityStateRecord | null;
+        localValue: { id: string } | undefined;
+        resolvedConflicts: readonly SyncConflictRecord[];
+        accepted: boolean;
+      }> = [];
+      const unsent = await this.#unsentEntities(vaultId);
+      for (const { operation } of ordered) {
+        const step = stepFromOperation(operation);
+        if (unsent.has(entityKey(step.entityType, step.entityId))) {
+          // Edited here after this run finished sending. The next run sends that edit
+          // first; writing now would erase it and break the outbox chain.
+          throw new LocalOperationStateError(
+            'Podatak je promenjen tokom sinhronizacije. Sinhronizacija će se ponoviti.',
+          );
+        }
+        const stateId = entityStateId(vaultId, step.entityType, step.entityId);
+        const localValue = await entityTable(this.database, step.entityType).get(step.entityId);
+        const current = workingStates.get(stateId) ?? (await this.#localState(vaultId, step, now));
+        const { conflicts: resolvedConflicts, answersState } = await this.#answeredBy(
+          vaultId,
+          step,
+          current,
+        );
+        const next = acceptRemoteStep(
+          current,
+          step,
+          answersState,
+          withSettlementOrigin(
+            remoteStepState(vaultId, step, now),
+            {
+              state: current,
+              value: workingValues.has(stateId) ? workingValues.get(stateId) : localValue,
+              answered: resolvedConflicts,
+            },
+            step.value,
           ),
         );
-        for (const { operation } of ordered) {
-          const step = stepFromOperation(operation);
-          if (unsent.has(entityKey(step.entityType, step.entityId))) {
-            // Edited here after this run finished sending. The next run sends that edit
-            // first; writing now would erase it and break the outbox chain.
-            throw new LocalOperationStateError(
-              'Podatak je promenjen tokom sinhronizacije. Sinhronizacija će se ponoviti.',
-            );
-          }
-          const stateId = entityStateId(vaultId, step.entityType, step.entityId);
-          const localValue = await entityTable(this.database, step.entityType).get(step.entityId);
-          const current =
-            workingStates.get(stateId) ?? (await this.#localState(vaultId, step, now));
-          const { conflicts: resolvedConflicts, answersState } = await this.#answeredBy(
-            vaultId,
-            step,
-            current,
-          );
-          const next = acceptRemoteStep(
-            current,
-            step,
-            answersState,
-            withSettlementOrigin(
-              remoteStepState(vaultId, step, now),
-              {
-                state: current,
-                value: workingValues.has(stateId) ? workingValues.get(stateId) : localValue,
-                answered: resolvedConflicts,
-              },
-              step.value,
-            ),
-          );
-          proposals.push({
-            operation,
-            step,
-            current,
-            localValue,
-            resolvedConflicts,
-            accepted: next !== null,
-          });
-          if (next) workingStates.set(stateId, next);
-          workingValues.set(stateId, step.value);
-        }
+        proposals.push({
+          operation,
+          step,
+          current,
+          localValue,
+          resolvedConflicts,
+          accepted: next !== null,
+        });
+        if (next) workingStates.set(stateId, next);
+        workingValues.set(stateId, step.value);
+      }
 
-        // A group that verifies but cannot join the local finance data is a disagreement
-        // for a person to decide, not an error: throwing here would stop every later group.
-        const acceptedByState = proposals.every((proposal) => proposal.accepted);
-        const applied =
-          acceptedByState &&
-          (await mergeFinanceChanges(
-            this.database,
-            proposals.map(({ step }) => step),
-          ));
-        if (applied) {
-          await this.database.syncEntityStates.bulkPut([...workingStates.values()]);
-          for (const { operation, resolvedConflicts } of proposals) {
-            for (const conflict of resolvedConflicts) {
-              await this.database.syncConflicts.put({
-                ...conflict,
-                resolutionState: 'resolved-custom',
-                resolvedAt: now,
-                resolutionOperationId: operation.operationId,
-              });
-            }
-          }
-        } else {
-          for (const { operation, step, current, localValue } of proposals) {
+      // A group that verifies but cannot join the local finance data is a disagreement
+      // for a person to decide, not an error: throwing here would stop every later group.
+      const acceptedByState = proposals.every((proposal) => proposal.accepted);
+      const applied =
+        acceptedByState &&
+        (await mergeFinanceChanges(
+          this.database,
+          proposals.map(({ step }) => step),
+        ));
+      if (applied) {
+        await this.database.syncEntityStates.bulkPut([...workingStates.values()]);
+        for (const { operation, resolvedConflicts } of proposals) {
+          for (const conflict of resolvedConflicts) {
             await this.database.syncConflicts.put({
-              id: `${vaultId}:${operation.operationId}`,
-              vaultId,
-              entityType: step.entityType,
-              entityId: step.entityId,
-              localOperationId: current?.lastOperationId ?? 'snapshot-baseline',
-              remoteOperationId: operation.operationId,
-              mutationGroupId: operation.mutationGroupId,
-              mutationGroupIndex: operation.mutationGroupIndex,
-              mutationGroupSize: operation.mutationGroupSize,
-              localCanonicalProposal: canonicalizeJson(
-                normalizeSyncJsonValue(
-                  localValue ?? {
-                    tombstone: current?.tombstone ?? false,
-                    stateHash: current?.stateHash ?? null,
-                  },
-                ),
-              ),
-              remoteCanonicalProposal: canonicalizeJson({
-                value: operation.command.value,
-                tombstone: operation.command.tombstone,
-              }),
-              causalMetadata: canonicalizeJson({
-                mutationGroupId: operation.mutationGroupId,
-                mutationGroupIndex: operation.mutationGroupIndex,
-                mutationGroupSize: operation.mutationGroupSize,
-                localState: current
-                  ? {
-                      entityVersion: current.entityVersion,
-                      stateHash: current.stateHash,
-                      tombstone: current.tombstone,
-                    }
-                  : null,
-                remotePrecondition: operation.command.precondition,
-                remoteFrontier: operation.causalFrontier,
-                remoteOrigin: step.origin,
-                remoteResolves: [...step.resolves],
-                cause: acceptedByState ? 'finance-integrity' : 'concurrent-change',
-              }),
-              resolutionState: 'pending',
-              detectedAt: now,
+              ...conflict,
+              resolutionState: 'resolved-custom',
+              resolvedAt: now,
+              resolutionOperationId: operation.operationId,
             });
           }
         }
-
-        for (const opened of ordered) {
-          const { operation, operationHash } = opened;
-          const currentFrontier = await this.database.syncFrontier.get(
-            frontierId(setup.vault.vaultId, operation.deviceId),
-          );
-          if (
-            currentFrontier &&
-            operation.deviceSequence !== currentFrontier.lastDeviceSequence + 1
-          ) {
-            throw new LocalOperationStateError('Primena bi preskočila per-device sequence.');
-          }
-          await this.database.syncFrontier.put({
-            id: frontierId(setup.vault.vaultId, operation.deviceId),
-            vaultId: setup.vault.vaultId,
-            deviceId: operation.deviceId,
-            lastDeviceSequence: operation.deviceSequence,
-            lastOperationHash: operationHash,
-            acknowledgedServerCursor: currentFrontier?.acknowledgedServerCursor ?? 0,
-            updatedAt: now,
-          });
-          const inbox = await this.database.syncInbox.get(operation.operationId);
-          if (!inbox) throw new LocalOperationStateError('Primljena operacija nije staged.');
-          await this.database.syncInbox.put({
-            ...inbox,
-            state: applied ? 'applied' : 'conflicted',
-            processedAt: now,
+      } else {
+        for (const { operation, step, current, localValue } of proposals) {
+          await this.database.syncConflicts.put({
+            id: `${vaultId}:${operation.operationId}`,
+            vaultId,
+            entityType: step.entityType,
+            entityId: step.entityId,
+            localOperationId: current?.lastOperationId ?? 'snapshot-baseline',
+            remoteOperationId: operation.operationId,
+            mutationGroupId: operation.mutationGroupId,
+            mutationGroupIndex: operation.mutationGroupIndex,
+            mutationGroupSize: operation.mutationGroupSize,
+            localCanonicalProposal: canonicalizeJson(
+              normalizeSyncJsonValue(
+                localValue ?? {
+                  tombstone: current?.tombstone ?? false,
+                  stateHash: current?.stateHash ?? null,
+                },
+              ),
+            ),
+            remoteCanonicalProposal: canonicalizeJson({
+              value: operation.command.value,
+              tombstone: operation.command.tombstone,
+            }),
+            causalMetadata: canonicalizeJson({
+              mutationGroupId: operation.mutationGroupId,
+              mutationGroupIndex: operation.mutationGroupIndex,
+              mutationGroupSize: operation.mutationGroupSize,
+              localState: current
+                ? {
+                    entityVersion: current.entityVersion,
+                    stateHash: current.stateHash,
+                    tombstone: current.tombstone,
+                  }
+                : null,
+              remotePrecondition: operation.command.precondition,
+              remoteFrontier: operation.causalFrontier,
+              remoteOrigin: step.origin,
+              remoteResolves: [...step.resolves],
+              cause: acceptedByState ? 'finance-integrity' : 'concurrent-change',
+            }),
+            resolutionState: 'pending',
+            detectedAt: now,
           });
         }
-        const merged = await this.#mergeUnblockedConflicts(vaultId, unsent, now);
-        return applied || merged.has(first.mutationGroupId) ? 'applied' : 'conflicted';
-      },
-    );
+      }
+
+      for (const opened of ordered) {
+        const { operation, operationHash } = opened;
+        const currentFrontier = await this.database.syncFrontier.get(
+          frontierId(setup.vault.vaultId, operation.deviceId),
+        );
+        if (
+          currentFrontier &&
+          operation.deviceSequence !== currentFrontier.lastDeviceSequence + 1
+        ) {
+          throw new LocalOperationStateError('Primena bi preskočila per-device sequence.');
+        }
+        await this.database.syncFrontier.put({
+          id: frontierId(setup.vault.vaultId, operation.deviceId),
+          vaultId: setup.vault.vaultId,
+          deviceId: operation.deviceId,
+          lastDeviceSequence: operation.deviceSequence,
+          lastOperationHash: operationHash,
+          acknowledgedServerCursor: currentFrontier?.acknowledgedServerCursor ?? 0,
+          updatedAt: now,
+        });
+        const inbox = await this.database.syncInbox.get(operation.operationId);
+        if (!inbox) throw new LocalOperationStateError('Primljena operacija nije staged.');
+        await this.database.syncInbox.put({
+          ...inbox,
+          state: applied ? 'applied' : 'conflicted',
+          processedAt: now,
+        });
+      }
+      const merged = await this.#mergeUnblocked(vaultId, unsent, now);
+      return applied || merged.has(first.mutationGroupId) ? 'applied' : 'conflicted';
+    });
   }
 
   /**
@@ -1078,11 +1062,42 @@ export class SyncOperationRepository {
     };
   }
 
+  #remoteApplyTables() {
+    return [
+      ...financeTables(this.database),
+      this.database.syncEntityStates,
+      this.database.syncFrontier,
+      this.database.syncInbox,
+      this.database.syncOutbox,
+      this.database.syncConflicts,
+    ];
+  }
+
+  async #unsentEntities(vaultId: string): Promise<ReadonlySet<string>> {
+    const outbox = await this.database.syncOutbox.where('vaultId').equals(vaultId).toArray();
+    return new Set(outbox.map((record) => entityKey(record.entityType, record.entityId)));
+  }
+
+  /**
+   * Settles questions whose obstacle the person removed here, for example by deleting
+   * their own duplicate. Nothing has to arrive for that, so every run calls it once.
+   */
+  async mergeUnblockedConflicts(setup: LocalSyncSetup): Promise<void> {
+    const { vaultId } = setup.vault;
+    await this.database.transaction('rw', this.#remoteApplyTables(), async () => {
+      await this.#mergeUnblocked(
+        vaultId,
+        await this.#unsentEntities(vaultId),
+        this.now().toISOString(),
+      );
+    });
+  }
+
   /**
    * Applies conflicts whose obstacle is gone, exactly as if they had just arrived.
    * Without this, a decision made on one device would ask the other one again.
    */
-  async #mergeUnblockedConflicts(
+  async #mergeUnblocked(
     vaultId: string,
     unsent: ReadonlySet<string>,
     now: string,

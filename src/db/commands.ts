@@ -32,6 +32,7 @@ import {
   plannedIncomeSchema,
   presetSchema,
   salaryScenarioSchema,
+  syncedAppSettingsSchema,
   transactionSchema,
   variableBudgetSchema,
 } from '@/domain/schemas';
@@ -1620,7 +1621,12 @@ export async function updateSettings(
     }
     const previous = await db.settings.get('settings');
     if (!previous) throw new Error('Podešavanja ne postoje.');
-    const updated = { ...previous, ...changes, updatedAt: nowIso() };
+    // The change time travels with the shared settings, so a device-only change keeps it.
+    const merged = { ...previous, ...changes };
+    const sharedChange = (Object.keys(changes) as Array<keyof typeof changes>).some(
+      (key) => key in syncedAppSettingsSchema.shape && merged[key] !== previous[key],
+    );
+    const updated = sharedChange ? { ...merged, updatedAt: nowIso() } : merged;
     await db.settings.put(updated);
     await audit.upsert('settings', previous, updated);
   });
