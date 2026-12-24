@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { calculateAccountBalances } from '@/domain/calculations';
 import { getCommitmentOccurrences } from '@/domain/recurrence';
 import { createSyncFinanceData } from '@/domain/sync/snapshot';
-import type { Debt, FinanceData, PlannedEvent, PlannedIncome, SavingsGoal } from '@/domain/types';
+import type {
+  Debt,
+  FinanceData,
+  LedgerTransaction,
+  PlannedEvent,
+  PlannedIncome,
+  SavingsGoal,
+} from '@/domain/types';
 import { createBackupEnvelope, parseBackup } from '@/features/export/backup';
 import {
   checking,
@@ -451,26 +458,23 @@ describe('two devices settle the same obligation while offline', () => {
     await a.sync();
     await b.sync();
     expect(await pending(b)).toEqual([]);
-    await resolve(a, 'remote');
+    expect(await pending(a)).toEqual([]);
     const result = await expectConverged(a, b);
     expect(settlements[1].settled(result)).toMatchObject([{ amount: 3_900 }]);
   });
 
-  it('answers the newest remote version when the other device changed it again', async () => {
-    for (const choice of ['local', 'remote'] as const) {
-      const { devices } = await bothSettle(baseData(), settlements[0].actions, 0);
-      const [a, b] = devices;
-      const paid = (await finance(b.database)).transactions[0];
-      await on(b, () => commands.unlinkCommitmentPayment(paid.id));
-      await b.sync();
-      await a.sync();
-      // Unlinking removed the disagreement: the manual expense and the payment both stand.
-      expect(await pending(a)).toEqual([]);
-      expect(await pending(b)).toHaveLength(1);
-      await resolve(b, choice);
-      const result = await expectConverged(b, a);
-      expect(result.transactions).toHaveLength(choice === 'remote' ? 2 : 1);
-    }
+  it('asks nothing more after the rival payment was unlinked, and keeps both expenses', async () => {
+    const { devices } = await bothSettle(baseData(), settlements[0].actions, 0);
+    const [a, b] = devices;
+    const paid = (await finance(b.database)).transactions[0];
+    await on(b, () => commands.unlinkCommitmentPayment(paid.id));
+    await b.sync();
+    await a.sync();
+    expect(await pending(a)).toEqual([]);
+    expect(await pending(b)).toEqual([]);
+    const result = await expectConverged(b, a);
+    expect(result.transactions).toHaveLength(2);
+    expect(settlements[0].settled(result)).toMatchObject([{ amount: 3_730 }]);
   });
 });
 
@@ -721,6 +725,61 @@ describe('money recorded before it was linked to an obligation', () => {
     expect((await finance(a.database)).transactions).toHaveLength(2);
     expect((await a.database.transactions.get(paid.id))?.source).toBe('manual');
     void b;
+  });
+});
+
+describe('the person removes the duplicate by hand', () => {
+  afterEach(closeTestDevices);
+
+  for (const { name, actions, settled } of [settlements[0], settlements[1], settlements[3]]) {
+    for (const remover of [0, 1] as const) {
+      it(`${name}: the question goes away on both devices (${'AB'[remover]} deletes)`, async () => {
+        const { devices } = await bothSettle(baseData(), actions, 0);
+        const own = settled(await finance(devices[remover].database)) as LedgerTransaction[];
+        await on(devices[remover], () => commands.deleteTransaction(own[0].id));
+        // Still offline: nothing is decided until this device has sent its deletion.
+        expect((await pending(devices[remover])).length).toBeGreaterThan(0);
+        // Nothing new arrives for this device; its own next run must settle the question.
+        await devices[remover].sync();
+        expect(await pending(devices[remover])).toEqual([]);
+        const result = await expectConverged(...devices);
+        expect(settled(result)).toHaveLength(1);
+        expect((settled(result) as LedgerTransaction[])[0].id).not.toBe(own[0].id);
+      });
+    }
+  }
+
+  it('does not write over a record edited here after sending', async () => {
+    const { devices } = await createPairedDevices(baseData());
+    const [a, b] = devices;
+    await payBill(a, { amount: 3_730 });
+    await payBill(b, { amount: 3_900 });
+    await sequence(a, b);
+    const [question] = await pending(b);
+    const rival = (await finance(b.database)).transactions[0];
+    await on(b, () => commands.deleteTransaction(rival.id));
+    // The obstacle is gone, but now the unsent change is about the record in question.
+    await b.database.syncOutbox.toCollection().modify({ entityId: question.entityId });
+    await b.operations.mergeUnblockedConflicts(b.setup);
+    expect(await pending(b)).toHaveLength(1);
+    expect(await b.database.transactions.count()).toBe(0);
+    await b.database.syncOutbox.toCollection().modify({ entityId: rival.id });
+    await b.sync();
+    await expectConverged(b, a);
+  });
+
+  it('raises no question when both devices change only their own appearance or backup time', async () => {
+    const { devices } = await createPairedDevices(baseData());
+    const [a, b] = devices;
+    await on(a, () => commands.updateSettings({ appearance: 'dark' }));
+    await on(b, () => commands.updateSettings({ lastBackupAt: '2026-07-20T10:00:00.000Z' }));
+    for (const device of devices) expect(await device.database.syncOutbox.count()).toBe(0);
+    await sequence(a, b, a);
+    expect(await pending(a)).toEqual([]);
+    expect(await pending(b)).toEqual([]);
+    await expectConverged(a, b);
+    expect((await a.database.settings.get('settings'))?.appearance).toBe('dark');
+    expect((await b.database.settings.get('settings'))?.appearance).toBe('system');
   });
 });
 
@@ -1066,6 +1125,10 @@ describe('random offline work on several devices', () => {
             }),
           ),
         (device) => on(device, () => commands.updateSettings({ baseMonthlyIncome: amount() })),
+        (device) =>
+          on(device, () =>
+            commands.updateSettings({ appearance: pick(['light', 'dark'] as const) }),
+          ),
         (device) =>
           on(device, () => commands.saveAccount({ ...checking, id: 'cash', name: 'Keš' })),
         (device) => on(device, () => commands.deleteAccount('cash')),
