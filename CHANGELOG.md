@@ -21,8 +21,7 @@ All notable changes to Mirna are documented here.
 ### Changed
 
 - Redesigned the phone layout of the home screen, lists and payment forms.
-- Everyday words on the data, AI plan, event, account, settings and first-run
-  screens: a backup is "rezervna kopija", a Blueprint "novi plan" and a Patch
+- Everyday words and calmer layouts on all secondary screens and the first run: a backup is "rezervna kopija", a Blueprint "novi plan" and a Patch
   "izmena plana". File formats are unchanged.
 - Sync questions say in plain words what each device recorded and what each
   answer does.
