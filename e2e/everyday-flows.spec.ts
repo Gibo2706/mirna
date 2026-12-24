@@ -19,7 +19,7 @@ const start = async (page: Page) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
-  await page.getByRole('button', { name: /Uvezi backup/ }).click();
+  await page.getByRole('button', { name: /Vrati iz rezervne kopije/ }).click();
   await page.locator('input[type="file"]').setInputFiles({
     name: 'synthetic.json',
     mimeType: 'application/json',
@@ -32,7 +32,7 @@ const start = async (page: Page) => {
       }),
     ),
   });
-  await page.getByRole('button', { name: 'Vrati backup' }).click();
+  await page.getByRole('button', { name: 'Vrati podatke' }).click();
   await expect(page.getByRole('heading', { name: /april 2034/i })).toBeVisible();
   const dismiss = page.getByRole('button', { name: 'U redu', exact: true });
   if (await dismiss.isVisible()) await dismiss.click();

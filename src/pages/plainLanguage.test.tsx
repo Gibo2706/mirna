@@ -6,12 +6,18 @@ import { ToastProvider } from '@/components/ToastProvider';
 import type { FinanceSnapshot } from '@/domain/types';
 import { AccountsManager } from '@/features/accounts/AccountsManager';
 import { AIPlanManager } from '@/features/ai-plan/AIPlanManager';
+import { parsePlanBlueprint } from '@/features/ai-plan/blueprint';
 import { BlueprintWorkflow } from '@/features/ai-plan/BlueprintWorkflow';
+import { parsePlanPatch } from '@/features/ai-plan/patch';
 import { EventsManager } from '@/features/events/EventsManager';
+import { createBackupEnvelope } from '@/features/export/backup';
 import { DataManager } from '@/features/export/DataManager';
+import { OnboardingPage } from '@/features/onboarding/OnboardingPage';
+import { ProductTour } from '@/features/onboarding/ProductTour';
 import { AboutManager } from '@/features/settings/AboutManager';
 import { AppearanceManager } from '@/features/settings/AppearanceManager';
 import { HelpManager } from '@/features/settings/HelpManager';
+import { PresetsManager } from '@/features/transactions/PresetsManager';
 import { emptyFinanceData, settings } from '@/tests/factories';
 import { MorePage } from './MorePage';
 
@@ -149,5 +155,138 @@ describe('plain language on secondary screens', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByText('12.000 RSD · godišnje')).toBeVisible();
     expect(wordsOnScreen()).not.toMatch(internalTerms);
+  });
+});
+
+const setupTerms =
+  /preset|emoji|validan|priliv|namenski|\bfond\b|podrazumevan|pozicija|\btip\b|zabeleži\b|Odvoji\b|Pogledaj\b/i;
+const expectPlain = () => {
+  expect(wordsOnScreen()).not.toMatch(internalTerms);
+  expect(wordsOnScreen()).not.toMatch(setupTerms);
+};
+const fill = (label: string | RegExp, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const chooseFile = (content: string) => {
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const file = new File([content], 'kopija.json');
+  Object.defineProperty(file, 'text', { value: () => Promise.resolve(content) });
+  fireEvent.change(input, { target: { files: [file] } });
+};
+
+describe('plain language in onboarding, the tour and shortcuts', () => {
+  it('speaks plainly on every step of setting up by hand', () => {
+    show(<OnboardingPage syncEnabled />);
+    expectPlain();
+    click('Nastavi');
+    expectPlain();
+    click(/Razumem/);
+    expectPlain();
+    click(/Kreni od osnova/);
+    fill(/Mesečna plata/, '100000');
+    expectPlain();
+    click('Nastavi');
+    click(/Dodaj budžet/);
+    expectPlain();
+    click('Nastavi');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Dodaj prvi cilj' }));
+    expectPlain();
+  });
+
+  it('speaks plainly while bringing back a saved copy', async () => {
+    show(<OnboardingPage />);
+    click('Nastavi');
+    click(/Razumem/);
+    click(/Vrati iz rezervne kopije/);
+    expectPlain();
+    chooseFile('nije kopija');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/nije rezervna kopija iz Mirne/);
+    expectPlain();
+    chooseFile(JSON.stringify(createBackupEnvelope(emptyFinanceData())));
+    expect(await screen.findByRole('button', { name: 'Vrati podatke' })).toBeVisible();
+    expectPlain();
+  });
+
+  it('speaks plainly on every step of the tour and at the end', () => {
+    show(<OnboardingPage snapshot={snapshot} />);
+    for (let step = 0; step < 5; step += 1) {
+      expectPlain();
+      click('Dalje');
+    }
+    expectPlain();
+    click('Završi');
+    expectPlain();
+  });
+
+  it('uses the same words for the tour opened from help', () => {
+    show(<ProductTour onComplete={vi.fn()} />);
+    expectPlain();
+  });
+
+  it('speaks plainly about shortcuts', () => {
+    show(<PresetsManager snapshot={snapshot} />);
+    expectPlain();
+    click('Nova prečica za brzi unos');
+    expectPlain();
+  });
+
+  it('names the shortcut before deleting it', () => {
+    const coffee = {
+      id: 'coffee',
+      name: 'Kafa',
+      emoji: '☕',
+      type: 'expense' as const,
+      position: 0,
+      active: true,
+    };
+    show(<PresetsManager snapshot={{ ...snapshot, presets: [coffee] }} />);
+    expectPlain();
+    click('Izmeni Kafa');
+    expectPlain();
+    click(/Obriši prečicu/);
+    expect(screen.getByRole('heading', { name: 'Obrisati prečicu „Kafa“?' })).toBeVisible();
+    expectPlain();
+  });
+});
+
+describe('plain errors when copying, restoring and planning with AI', () => {
+  const emptyPlan = {
+    planBlueprintVersion: 1,
+    currency: 'RSD',
+    accounts: [],
+    categories: [],
+    plannedIncomes: [],
+    fixedCommitments: [],
+    variableBudgets: [],
+    goals: [],
+    debts: [],
+    plannedEvents: [],
+    salaryScenarios: [],
+    quickAddPresets: [],
+  };
+
+  it('names the item in plain words before any technical detail', () => {
+    const account = { key: 'main', name: 'Glavni', kind: 'checking', protected: false };
+    expect(() =>
+      parsePlanBlueprint(
+        JSON.stringify({ ...emptyPlan, accounts: [{ ...account, startingBalance: -1 }] }),
+      ),
+    ).toThrow(/^Plan nije validan u delu „Računi“, stavka 1 \(„Glavni“\)\./);
+  });
+
+  it('counts changes the way the screen does', () => {
+    expect(() =>
+      parsePlanPatch(JSON.stringify({ planPatchVersion: 1, operations: [{ op: 'archive' }] })),
+    ).toThrow(/^Izmena 1 /);
+  });
+
+  it('does not show the word ref to people', () => {
+    expect(() =>
+      parsePlanPatch(
+        JSON.stringify({
+          planPatchVersion: 1,
+          operations: [{ op: 'update', entity: 'goal' }],
+        }),
+      ),
+    ).toThrow(/^Izmena 1: nedostaje/);
   });
 });

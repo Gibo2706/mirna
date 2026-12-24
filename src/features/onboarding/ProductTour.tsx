@@ -10,27 +10,27 @@ const tourSteps = [
   },
   {
     title: 'Brzi unos',
-    description: 'Brzo zabeleži ono što se upravo desilo.',
+    description: 'Zabeležite trošak ili prihod čim se desi.',
     icon: PlusCircle,
   },
   {
     title: 'Mesec',
-    description: 'Planirano i stvarno na jednom mestu.',
+    description: 'Šta ste planirali i šta se stvarno desilo.',
     icon: CalendarRange,
   },
   {
     title: 'Ciljevi',
-    description: 'Odvoji novac za ono što dolazi.',
+    description: 'Odvojite novac za ono što dolazi.',
     icon: Target,
   },
   {
     title: 'Prognoza',
-    description: 'Pogledaj unapred gde plan postaje tesan.',
+    description: 'Vidite unapred kada bi novca moglo da ponestane.',
     icon: BarChart3,
   },
   {
     title: 'Više',
-    description: 'Računi, obaveze, dugovi, backup i ostala podešavanja.',
+    description: 'Računi, obaveze, dugovi, rezervna kopija i ostala podešavanja.',
     icon: MoreHorizontal,
   },
 ] as const;

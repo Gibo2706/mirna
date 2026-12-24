@@ -115,7 +115,7 @@ const seedSyntheticPlan = async (page: Page): Promise<void> => {
   ).toBeVisible();
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
-  await page.getByRole('button', { name: /Uvezi backup/ }).click();
+  await page.getByRole('button', { name: /Vrati iz rezervne kopije/ }).click();
 
   const data = createSyntheticFinanceFixtureData(defaultSyntheticFinanceFixtureInput(new Date()));
   data.accounts[0] = { ...data.accounts[0], name: PLAINTEXT_SENTINEL };
@@ -130,8 +130,8 @@ const seedSyntheticPlan = async (page: Page): Promise<void> => {
     mimeType: 'application/json',
     buffer: Buffer.from(backup),
   });
-  await expect(page.getByRole('heading', { name: 'Backup je validan' })).toBeVisible();
-  await page.getByRole('button', { name: 'Vrati backup' }).click();
+  await expect(page.getByRole('heading', { name: 'Kopija je ispravna' })).toBeVisible();
+  await page.getByRole('button', { name: 'Vrati podatke' }).click();
   await expect(page.getByLabel('Glavna navigacija')).toBeVisible();
   await dismissOfflineReady(page);
 };

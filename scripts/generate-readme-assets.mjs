@@ -183,7 +183,7 @@ try {
   await page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }).waitFor();
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
-  await page.getByRole('button', { name: /Uvezi backup/ }).click();
+  await page.getByRole('button', { name: /Vrati iz rezervne kopije/ }).click();
 
   const backup = {
     schemaVersion: 3,
@@ -196,8 +196,8 @@ try {
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(backup)),
   });
-  await page.getByRole('heading', { name: 'Backup je validan' }).waitFor();
-  await page.getByRole('button', { name: 'Vrati backup' }).click();
+  await page.getByRole('heading', { name: 'Kopija je ispravna' }).waitFor();
+  await page.getByRole('button', { name: 'Vrati podatke' }).click();
   await page.getByRole('heading', { name: /april 2034/i }).waitFor();
   await dismissPwaStatus(page);
   process.stdout.write('Capturing real Mirna routes…\n');
