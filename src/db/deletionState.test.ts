@@ -15,6 +15,7 @@ import {
 import {
   contributeToGoal,
   deleteTransaction,
+  linkTransactionToCommitment,
   markCommitmentPaid,
   markPlannedEventPaid,
   markPlannedIncomeReceived,
@@ -100,6 +101,32 @@ describe('undo when the period already had another settlement', () => {
     await deleteTransaction('rent-20');
     await payRent();
     await unchanged(() => restoreDeletedTransaction(first!), 'ponovo plaćena');
+  });
+
+  it('refuses when the surviving payment was corrected in the meantime', async () => {
+    await db.commitments.add(rent);
+    await db.transactions.bulkAdd([paidRent('15'), paidRent('20')]);
+    const deleted = await deleteTransaction('rent-15');
+    await unlinkCommitmentPayment('rent-20');
+    const expense = (await db.transactions.get('rent-20'))!;
+    await saveTransaction({ ...expense, amount: 9_000 });
+    await linkTransactionToCommitment({
+      occurrenceKey: 'commitment:2026-07-20',
+      transactionId: 'rent-20',
+      confirmAmountMismatch: true,
+    });
+    await unchanged(
+      () => restoreDeletedTransaction(deleted!),
+      'Plaćanja za „Kirija” su u međuvremenu promenjena',
+    );
+  });
+
+  it('refuses when the surviving payment was removed in the meantime', async () => {
+    await db.commitments.add(rent);
+    await db.transactions.bulkAdd([paidRent('15'), paidRent('20')]);
+    const deleted = await deleteTransaction('rent-15');
+    await unlinkCommitmentPayment('rent-20');
+    await unchanged(() => restoreDeletedTransaction(deleted!), 'u međuvremenu promenjena');
   });
 
   it('restores one of two receipts for the same yearly income', async () => {
@@ -263,17 +290,22 @@ describe('acting on the reviewed record', () => {
     { plannedEventId: 'x' },
     { goalId: 'x' },
     { debtPaymentId: 'x' },
+    { description: 'Ručak' },
+    { notes: 'Sa drugog uređaja' },
   ])('refuses to delete or overwrite when the stored record has %o', async (change) => {
     await db.transactions.add({ ...reviewed, ...change });
     await unchanged(() => deleteTransaction(reviewed.id, reviewed), message);
     await unchanged(() => saveTransaction({ ...reviewed, amount: 350 }, reviewed), message);
   });
 
-  it('accepts an unchanged record and a changed note', async () => {
-    await db.transactions.add({ ...reviewed, notes: 'Sa Anom', categoryId: expenseCategory.id });
-    await saveTransaction({ ...reviewed, amount: 350 }, reviewed);
-    const deleted = await deleteTransaction(reviewed.id, { ...reviewed, amount: 350 });
-    expect(deleted?.transaction.amount).toBe(350);
+  it('saves edited text and deletes the record that was loaded', async () => {
+    await db.transactions.add(reviewed);
+    const loaded = (await db.transactions.get(reviewed.id))!;
+    const edited = { ...loaded, description: 'Kafa sa Anom', notes: 'Dve kafe' };
+    await saveTransaction(edited, loaded);
+    expect(await db.transactions.get(reviewed.id)).toEqual(edited);
+    await saveTransaction({ ...edited, notes: undefined }, edited);
+    await deleteTransaction(reviewed.id, { ...edited, notes: undefined });
     expect(await deleteTransaction(reviewed.id, reviewed)).toBeUndefined();
     await unchanged(() => saveTransaction(reviewed, reviewed), message);
   });

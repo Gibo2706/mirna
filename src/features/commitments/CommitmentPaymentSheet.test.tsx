@@ -75,4 +75,27 @@ describe('CommitmentPaymentSheet accounts', () => {
     expect(screen.getByLabelText(/Iz štednje/)).toHaveDisplayValue('Izaberite račun');
     expect(pay()).toBeDisabled();
   });
+
+  it('continues without savings when the last savings account is archived', async () => {
+    const fund = { ...savings, openingBalance: 5_000 };
+    const { rerender } = render(
+      <CommitmentPaymentSheet {...props([checking, fund], checking.id)} />,
+    );
+    fireEvent.click(screen.getByLabelText('Koristi štednju'));
+    choose(screen.getByLabelText(/Iz štednje/), fund.id);
+    rerender(
+      <CommitmentPaymentSheet {...props([checking, { ...fund, archived: true }], checking.id)} />,
+    );
+    expect(screen.queryByLabelText(/Iz štednje/)).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Štednja više nije dostupna. Ceo iznos ide sa računa plaćanja.',
+    );
+    expect(pay()).toBeEnabled();
+    fireEvent.click(pay());
+    await waitFor(() =>
+      expect(markCommitmentPaid).toHaveBeenCalledWith(
+        expect.objectContaining({ paymentAccountId: checking.id, fundingAccountId: undefined }),
+      ),
+    );
+  });
 });

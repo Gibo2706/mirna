@@ -237,27 +237,16 @@ export async function deleteCategory(categoryId: string): Promise<void> {
   });
 }
 
-const reviewedFields = [
-  'type',
-  'amount',
-  'accountId',
-  'toAccountId',
-  'date',
-  'categoryId',
-  'source',
-  'occurrenceKey',
-  'plannedIncomeId',
-  'plannedEventId',
-  'goalId',
-  'debtPaymentId',
-] as const satisfies readonly (keyof LedgerTransaction)[];
+const sameRecord = (left: unknown, right: unknown): boolean =>
+  canonicalizeJson(normalizeSyncJsonValue(left ?? null)) ===
+  canonicalizeJson(normalizeSyncJsonValue(right ?? null));
 
 /** Sync or another tab may change a record while its details or a confirmation are open. */
 const assertStillReviewed = (
   current: LedgerTransaction | undefined,
   reviewed: LedgerTransaction | undefined,
 ): void => {
-  if (reviewed && reviewedFields.some((field) => current?.[field] !== reviewed[field])) {
+  if (reviewed && !sameRecord(current, reviewed)) {
     throw new Error('Transakcija je u međuvremenu promenjena. Pregledajte je ponovo.');
   }
 };
@@ -381,7 +370,7 @@ export interface DeletedTransaction {
   readonly event?: PlannedEvent;
   readonly goal?: SavingsGoal;
   /** Other entries that already settled the same planned period when this one was deleted. */
-  readonly settledBy: readonly string[];
+  readonly settledBy: readonly LedgerTransaction[];
   /** The related records as the deletion left them. */
   readonly related: Awaited<ReturnType<typeof readRelatedRecords>>;
 }
@@ -575,28 +564,21 @@ export async function deleteTransaction(
         debtPayment: removedPayment,
         event: previousEvent,
         goal: previousGoal,
-        settledBy: findOtherSettlements(transaction, related, remaining).map(({ id }) => id),
+        settledBy: findOtherSettlements(transaction, related, remaining),
         related,
       };
     },
   );
 }
 
-const sameRecord = (left: unknown, right: unknown): boolean =>
-  canonicalizeJson(normalizeSyncJsonValue(left ?? null)) ===
-  canonicalizeJson(normalizeSyncJsonValue(right ?? null));
-
 const assertNotSettledAgain = (
   { transaction, funding, settledBy }: DeletedTransaction,
   { commitment, plannedIncome, event }: DeletedTransaction['related'],
   transactions: LedgerTransaction[],
 ): void => {
-  // An old backup may hold two payments for one period; only a new one blocks the undo.
-  const settledSince = findOtherSettlements(
-    transaction,
-    { commitment, plannedIncome },
-    transactions,
-  ).some(({ id }) => !settledBy.includes(id));
+  // An old backup may hold two payments for one period. They must be as the deletion left them.
+  const settledNow = findOtherSettlements(transaction, { commitment, plannedIncome }, transactions);
+  const settledSince = settledNow.some(({ id }) => !settledBy.some((item) => item.id === id));
   if (commitment && settledSince) {
     throw new Error(
       `Obaveza „${commitment.name}” je u međuvremenu ponovo plaćena, pa obrisano plaćanje nije vraćeno.`,
@@ -605,6 +587,22 @@ const assertNotSettledAgain = (
   if (plannedIncome && settledSince) {
     throw new Error(
       `Prihod „${plannedIncome.name}” je u međuvremenu ponovo primljen, pa obrisana uplata nije vraćena.`,
+    );
+  }
+  const plan = commitment ?? plannedIncome;
+  if (
+    plan &&
+    (settledNow.length !== settledBy.length ||
+      settledBy.some(
+        (item) =>
+          !sameRecord(
+            item,
+            settledNow.find(({ id }) => id === item.id),
+          ),
+      ))
+  ) {
+    throw new Error(
+      `${commitment ? 'Plaćanja' : 'Uplate'} za „${plan.name}” su u međuvremenu promenjen${commitment ? 'a' : 'e'}, pa transakcija nije vraćena.`,
     );
   }
   if (
