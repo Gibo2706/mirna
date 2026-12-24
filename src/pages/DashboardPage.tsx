@@ -286,7 +286,7 @@ export const DashboardPage = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
             >
               Sačuvajte kopiju podataka
               <span className="flex shrink-0 items-center font-bold text-accent">
-                Backup <ChevronRight size={16} aria-hidden="true" />
+                Sačuvaj <ChevronRight size={16} aria-hidden="true" />
               </span>
             </Link>
           )}

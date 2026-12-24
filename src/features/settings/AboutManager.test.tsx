@@ -12,8 +12,8 @@ describe('AboutManager', () => {
     );
 
     expect(screen.getByText('Mirna 2.5.0')).toBeVisible();
-    expect(screen.getByText(/opcionu end-to-end šifrovanu sinhronizaciju/i)).toBeVisible();
-    expect(screen.getByText(/cloud servis može da čuva šifrovanu kopiju/i)).toBeVisible();
-    expect(screen.getByText(/privatne ključeve potrebne za dešifrovanje/i)).toBeVisible();
+    expect(screen.getByText(/sinhronizacija je po vašem izboru/i)).toBeVisible();
+    expect(screen.getByText(/server čuva šifrovanu kopiju podataka/i)).toBeVisible();
+    expect(screen.getByText(/ne može da je pročita jer nema vaše ključeve/i)).toBeVisible();
   });
 });

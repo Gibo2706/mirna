@@ -59,7 +59,7 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
   return (
     <SettingsLayout
       title="Računi"
-      description="Stanje se izvodi iz početnog stanja i cele proverljive istorije transakcija."
+      description="Stanje se menja sa svakom transakcijom koju zabeležite."
       action={
         <Button onClick={openNew} aria-label="Novi račun">
           <Plus size={18} /> Novi račun
@@ -111,7 +111,6 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
         open={Boolean(details)}
         onOpenChange={(open) => !open && setDetails(null)}
         title={details?.name ?? 'Račun'}
-        description="Stanje i radnje"
       >
         {details ? (
           <div className="grid gap-4">
@@ -147,7 +146,7 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
                 setDetails(null);
               }}
             >
-              <Trash2 size={18} /> Obriši
+              <Trash2 size={18} /> Obriši račun
             </Button>
           </div>
         ) : null}
@@ -192,7 +191,7 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
               label="Početno stanje (RSD)"
               hint={
                 snapshot.accounts.some((account) => account.id === editing.id)
-                  ? 'Za trenutno stanje koristite auditabilno „Uskladi stanje”.'
+                  ? 'Trenutno stanje menjate preko „Uskladi stanje“.'
                   : 'Početno stanje nije prihod.'
               }
             >
@@ -213,7 +212,7 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
                 onChange={(event) => setEditing({ ...editing, color: event.target.value })}
               />
             </Field>
-            <label className="flex min-h-12 items-center gap-3 rounded-xl border bg-surface px-3">
+            <label className="flex min-h-12 items-center gap-3 rounded-xl border bg-surface px-3 py-2">
               <input
                 type="checkbox"
                 checked={editing.protected}
@@ -221,9 +220,9 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
               />
               <span>
                 <span className="block text-sm font-semibold">
-                  Zaštićen od „bezbedno za trošenje”
+                  Ne računaj u „Bezbedno za trošenje“
                 </span>
-                <span className="block text-xs text-muted">Koristite za štedne račune.</span>
+                <span className="block text-xs text-muted">Uključite za novac koji štedite.</span>
               </span>
             </label>
             <label className="flex min-h-12 items-center gap-3 rounded-xl border bg-surface px-3">
@@ -252,7 +251,7 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
         open={Boolean(adjusting)}
         onOpenChange={(open) => !open && setAdjusting(null)}
         title={`Uskladi — ${adjusting?.name ?? ''}`}
-        description="Kreira se posebna transakcija usklađivanja; istorija ostaje vidljiva."
+        description="Razlika se beleži kao posebna transakcija. Ranije transakcije ostaju iste."
       >
         {adjusting ? (
           <form
@@ -268,7 +267,7 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
                     adjustmentNote,
                   );
                   setAdjusting(null);
-                  success('Stanje je usklađeno auditabilnom transakcijom.');
+                  success('Stanje je usklađeno.');
                 } catch (caught) {
                   setError(caught instanceof Error ? caught.message : 'Stanje nije usklađeno.');
                 }
@@ -284,7 +283,7 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
                 onChange={(event) => setTargetBalance(parseIntegerInput(event.target.value))}
               />
             </Field>
-            <Field label="Razlog / beleška">
+            <Field label="Beleška">
               <Input
                 value={adjustmentNote}
                 onChange={(event) => setAdjustmentNote(event.target.value)}
@@ -307,9 +306,9 @@ export const AccountsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => 
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
         title="Obrisati račun?"
-        description="Brisanje je dozvoljeno samo ako račun nema transakcije, ciljeve, obaveze ili događaje. U suprotnom ga arhivirajte."
+        description="Možete obrisati samo račun bez transakcija, ciljeva, obaveza i događaja. Ako ih ima, arhivirajte ga."
         danger
-        confirmLabel="Obriši"
+        confirmLabel="Obriši račun"
         onConfirm={async () => {
           if (!deleting) return;
           try {

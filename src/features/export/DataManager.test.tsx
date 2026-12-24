@@ -26,8 +26,8 @@ const show = () =>
   );
 const share = vi.fn<(payload: { files: File[] }) => Promise<void>>();
 const canShare = vi.fn();
-const shareButton = () => screen.getByRole('button', { name: 'Podeli JSON backup' });
-const downloadButton = () => screen.getByRole('button', { name: 'Izvezi: Kompletan JSON backup' });
+const shareButton = () => screen.getByRole('button', { name: 'Podeli rezervnu kopiju' });
+const downloadButton = () => screen.getByRole('button', { name: 'Preuzmi rezervnu kopiju' });
 // Chromium accepts any file in canShare() and rejects types outside its allow list only in share().
 const allowListedShare = ({ files }: { files: File[] }) =>
   files.every((file) => /\.(txt|csv|pdf|png)$/.test(file.name) && file.type === 'text/plain')
@@ -59,7 +59,7 @@ it('replaces reset with the local disconnect path for a connected vault', async 
     'href',
     '/more/sync',
   );
-  expect(screen.queryByRole('button', { name: 'Obriši' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Obriši sve podatke' })).toBeNull();
   expect(screen.getByText(/Isključi samo ovaj uređaj/)).toBeVisible();
 });
 it('shares the copy as an allow-listed text file and records the date only after sharing completes', async () => {
@@ -102,8 +102,8 @@ it('leaves only download on unsupported browsers and records no date on failure'
     throw new Error('private');
   });
   show();
-  expect(screen.queryByRole('button', { name: 'Podeli JSON backup' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Izvezi: Kompletan JSON backup' }));
+  expect(screen.queryByRole('button', { name: 'Podeli rezervnu kopiju' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Preuzmi rezervnu kopiju' }));
   expect(await screen.findByRole('alert')).not.toHaveTextContent('private');
   expect(await db.settings.get('settings')).toEqual(settings);
 });
@@ -133,7 +133,7 @@ it('shows safe restore guidance instead of hiding the reason or exposing storage
   expect(screen.getByRole('alert')).toHaveTextContent(/1\.001.*Isključi samo ovaj uređaj/);
   await restore();
   expect(replace).toHaveBeenCalledTimes(2);
-  expect(screen.getByRole('alert')).toHaveTextContent(/Uvoz nije primenjen/);
+  expect(screen.getByRole('alert')).toHaveTextContent(/Kopija nije vraćena/);
   expect(screen.getByRole('alert')).not.toHaveTextContent('private');
 });
 
@@ -192,7 +192,7 @@ it.each(['unreadable setup', 'sync-disabled build'])(
     expect(dialog).toHaveTextContent(/drugi uređaji se ne menjaju/i);
     expect(await db.syncVault.count()).toBe(1);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Isključi ovaj uređaj' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Obriši' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Obriši sve podatke' }));
     expect(await db.syncVault.count()).toBe(0);
     expect(await db.syncMetadata.count()).toBe(0);
     expect(await db.accounts.toArray()).toEqual(before);
@@ -208,12 +208,12 @@ it.each(['unreadable setup', 'sync-disabled build'])(
 
 it('does not reopen the reset dialog after a vault appeared and went away', async () => {
   show();
-  fireEvent.click(await screen.findByRole('button', { name: 'Obriši' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Obriši sve podatke' }));
   await screen.findByRole('alertdialog');
   await connectVault();
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   await db.syncVault.clear();
-  await screen.findByRole('button', { name: 'Obriši' });
+  await screen.findByRole('button', { name: 'Obriši sve podatke' });
   expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 

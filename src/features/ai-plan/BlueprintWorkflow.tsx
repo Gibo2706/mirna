@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
-import { ArrowLeft, ClipboardCopy, FileJson, Share2, ShieldCheck, Upload } from 'lucide-react';
+import { ArrowLeft, ClipboardCopy, Share2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { Field, Input, Textarea } from '@/components/ui/Field';
 import { useToast } from '@/components/ToastProvider';
 import { formatDate } from '@/lib/dates';
@@ -17,6 +16,8 @@ import {
 } from './blueprint';
 
 type Step = 'instructions' | 'input' | 'preview';
+
+const frequencyLabel = { monthly: 'mesečno', weekly: 'nedeljno', yearly: 'godišnje' } as const;
 
 export const BlueprintWorkflow = ({
   onImported,
@@ -39,17 +40,17 @@ export const BlueprintWorkflow = ({
     setError('');
     if (!navigator.share) {
       await copyText(prompt);
-      success('Deljenje nije podržano; prompt je kopiran.');
+      success('Deljenje ovde nije moguće. Uputstvo je kopirano.');
       return;
     }
     try {
       await navigator.share({
-        title: 'Mirna Plan Blueprint v1',
+        title: 'Mirna — uputstvo za plan',
         text: prompt,
       });
     } catch (caught) {
       if (caught instanceof DOMException && caught.name === 'AbortError') return;
-      setError('Prompt nije podeljen. Možete ga kopirati.');
+      setError('Uputstvo nije podeljeno. Možete da ga kopirate.');
     }
   };
 
@@ -62,7 +63,11 @@ export const BlueprintWorkflow = ({
       setBalanceDrafts({});
       setStep('preview');
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Plan nije validan.');
+      setError(
+        caught instanceof Error
+          ? `Odgovor nije prihvaćen. Pošaljite ovu poruku u istom razgovoru i zatražite ispravku: „${caught.message}“`
+          : 'Odgovor nije prihvaćen. Zatražite ispravljen odgovor u istom razgovoru.',
+      );
     }
   };
 
@@ -77,52 +82,42 @@ export const BlueprintWorkflow = ({
             <ArrowLeft size={18} /> Nazad
           </button>
         ) : null}
-        <p className="text-sm font-semibold text-accent">Mirna Plan Blueprint v1</p>
-        <h1 className="mt-1 text-3xl font-extrabold tracking-tight">
-          Prenesite već dogovoren plan
-        </h1>
+        <h1 className="text-3xl font-extrabold tracking-tight">Prenesite već dogovoren plan</h1>
         <p className="mt-3 max-w-xl leading-7 text-muted">
-          Kopirajte uputstvo u razgovor u kom ste već pravili plan. Zatim vratite dobijeni JSON u
-          Mirnu na lokalnu proveru.
+          Ako ste plan već dogovorili sa AI (na primer ChatGPT), ne morate ponovo da ga unosite.
         </p>
-        <ol className="mt-7 grid gap-3">
+        <ol className="mt-7 divide-y border-y">
           {[
             ['1', 'Kopirajte uputstvo'],
-            ['2', 'Pošaljite ga postojećem AI razgovoru'],
-            ['3', 'Vratite samo dobijeni JSON ovde'],
+            ['2', 'Pošaljite ga u razgovor u kom ste pravili plan'],
+            ['3', 'Vratite se ovde i nalepite odgovor'],
           ].map(([number, label]) => (
-            <li key={number} className="flex min-h-14 items-center gap-3 border-b py-3">
-              <span className="grid size-8 shrink-0 place-items-center rounded-full bg-surface-2 text-sm font-bold">
-                {number}
-              </span>
+            <li key={number} className="flex min-h-14 items-center gap-3 py-3">
+              <span className="w-6 shrink-0 font-bold text-muted">{number}.</span>
               <span className="font-semibold">{label}</span>
             </li>
           ))}
         </ol>
-        <div className="mt-6 flex items-start gap-3 rounded-2xl bg-accent-soft p-4 text-sm">
-          <ShieldCheck className="mt-0.5 shrink-0 text-accent" size={19} />
-          <p>
-            <strong>Mirna nema vezu sa AI servisima.</strong> Vi birate šta ćete kopirati ili
-            podeliti. U ovoj fazi prompt ne sadrži vaše finansijske podatke.
-          </p>
-        </div>
+        <p className="mt-4 text-sm leading-6 text-muted">
+          Mirna ništa ne šalje AI servisima. Uputstvo ne sadrži vaše finansijske podatke.
+        </p>
         <div className="mt-6 grid gap-3 sm:grid-cols-2">
           <Button
             size="lg"
             onClick={() => {
               void copyText(prompt)
-                .then(() => success('Blueprint prompt je kopiran.'))
-                .catch(() => setError('Prompt nije kopiran. Označite ga ručno.'));
+                .then(() => success('Uputstvo je kopirano.'))
+                .catch(() => setError('Uputstvo nije kopirano. Pokušajte sa „Podeli“.'));
             }}
           >
-            <ClipboardCopy size={18} /> Kopiraj prompt
+            <ClipboardCopy size={18} /> Kopiraj uputstvo
           </Button>
           <Button size="lg" variant="secondary" onClick={() => void sharePrompt()}>
             <Share2 size={18} /> Podeli
           </Button>
         </div>
         <Button className="mt-3 w-full" variant="outline" onClick={() => setStep('input')}>
-          Imam JSON
+          Imam odgovor
         </Button>
         {error ? (
           <p role="alert" className="mt-3 rounded-xl bg-danger-soft p-3 text-sm text-danger">
@@ -142,17 +137,16 @@ export const BlueprintWorkflow = ({
         >
           <ArrowLeft size={18} /> Uputstvo
         </button>
-        <p className="text-sm font-semibold text-accent">Lokalna provera</p>
-        <h1 className="mt-1 text-3xl font-extrabold tracking-tight">Nalepite Blueprint JSON</h1>
-        <p className="mt-2 leading-7 text-muted">
-          Mirna prihvata i jedan jednostavan <code>```json</code> blok. Podaci se još ne upisuju.
+        <h1 className="text-3xl font-extrabold tracking-tight">Nalepite odgovor</h1>
+        <p className="mt-2 mb-5 leading-7 text-muted">
+          Nalepite ceo odgovor, bez dodatnog teksta. Ništa se ne čuva dok ne potvrdite.
         </p>
-        <Field label="Mirna Plan Blueprint v1">
+        <Field label="Odgovor koji ste dobili">
           <Textarea
-            className="mt-5 min-h-72 font-mono text-sm"
+            className="min-h-72"
             value={raw}
             onChange={(event) => setRaw(event.target.value)}
-            placeholder='{"planBlueprintVersion":1,"currency":"RSD",...}'
+            placeholder="Nalepite odgovor ovde"
           />
         </Field>
         <input
@@ -164,7 +158,7 @@ export const BlueprintWorkflow = ({
             const file = event.target.files?.[0];
             if (!file) return;
             if (file.size > MAX_AI_PLAN_INPUT_BYTES) {
-              setError('JSON fajl je prevelik. Maksimalna veličina je 512 KB.');
+              setError('Fajl je prevelik. Može imati najviše 512 KB.');
               if (fileRef.current) fileRef.current.value = '';
               return;
             }
@@ -178,7 +172,7 @@ export const BlueprintWorkflow = ({
         />
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <Button variant="secondary" onClick={() => fileRef.current?.click()}>
-            <Upload size={17} /> Učitaj JSON fajl
+            <Upload size={17} /> Izaberi fajl sa odgovorom
           </Button>
           <Button disabled={!raw.trim()} onClick={() => validate()}>
             Proveri plan
@@ -201,30 +195,28 @@ export const BlueprintWorkflow = ({
         className="mb-5 flex min-h-11 items-center gap-2 text-sm font-semibold text-muted"
         onClick={() => setStep('input')}
       >
-        <ArrowLeft size={18} /> Izmeni JSON
+        <ArrowLeft size={18} /> Izmeni odgovor
       </button>
-      <p className="text-sm font-semibold text-accent">Pregled pre uvoza</p>
-      <h1 className="mt-1 text-3xl font-extrabold tracking-tight">Plan je spreman za proveru</h1>
+      <h1 className="text-3xl font-extrabold tracking-tight">Plan je spreman za proveru</h1>
       <p className="mt-2 leading-7 text-muted">
-        Mirna je proverila format i reference. Vi proveravate da li su finansijske odluke zaista
-        vaše.
+        Proverite da li su iznosi i datumi tačni. Plan još nije sačuvan.
       </p>
 
       {preview.warnings.map((warning) => (
-        <p key={warning} className="mt-4 rounded-xl bg-warning-soft p-3 text-sm text-warning">
+        <p key={warning} className="mt-3 text-sm leading-6 text-warning">
           {warning}
         </p>
       ))}
 
-      <div className="mt-6 grid gap-5 md:grid-cols-2">
+      <div className="mt-6 grid gap-7 md:grid-cols-2">
         <PreviewGroup title="Računi" empty="Nema računa">
           {blueprint.accounts.map((value) => (
-            <div key={value.key} className="px-4 py-3">
+            <div key={value.key} className="py-3">
               <p className="break-words font-semibold">{value.name}</p>
               {value.startingBalance === null ? (
                 <div className="mt-3">
                   <Field
-                    label="Potrebno je trenutno stanje"
+                    label="Unesite trenutno stanje"
                     hint="Unesite 0 samo ako je račun zaista prazan."
                   >
                     <Input
@@ -265,7 +257,7 @@ export const BlueprintWorkflow = ({
             <PreviewRow
               key={value.key}
               title={value.name}
-              detail={`${formatRsd(value.amount)} · ${value.frequency === 'monthly' ? 'mesečno' : value.frequency}`}
+              detail={`${formatRsd(value.amount)} · ${frequencyLabel[value.frequency]}`}
             />
           ))}
         </PreviewGroup>
@@ -292,7 +284,7 @@ export const BlueprintWorkflow = ({
             <PreviewRow
               key={value.key}
               title={value.name}
-              detail={`${formatRsd(value.amount)} · ${value.frequency === 'monthly' ? 'mesečno' : value.frequency}`}
+              detail={`${formatRsd(value.amount)} · ${frequencyLabel[value.frequency]}`}
             />
           ))}
         </PreviewGroup>
@@ -319,12 +311,12 @@ export const BlueprintWorkflow = ({
             ...blueprint.salaryScenarios.map((value) => ({
               key: `scenario-${value.key}`,
               title: value.name,
-              detail: `Scenario · ${formatRsd(value.monthlyAmount)}`,
+              detail: `Scenario plate · ${formatRsd(value.monthlyAmount)}`,
             })),
             ...blueprint.quickAddPresets.map((value) => ({
               key: `preset-${value.key}`,
               title: value.name,
-              detail: 'Brzi unos',
+              detail: 'Prečica za brzi unos',
             })),
           ].map((value) => (
             <PreviewRow key={value.key} title={value.title} detail={value.detail} />
@@ -332,13 +324,10 @@ export const BlueprintWorkflow = ({
         </PreviewGroup>
       </div>
 
-      <div className="mt-7 flex items-start gap-3 rounded-2xl bg-surface-2 p-4 text-sm">
-        <FileJson className="mt-0.5 shrink-0 text-muted" size={19} />
-        <p>
-          Uvoz kreira planerske stavke i opciona početna stanja. Ne kreira istorijske transakcije,
-          uplate ili oznake da je nešto plaćeno.
-        </p>
-      </div>
+      <p className="mt-7 text-sm leading-6 text-muted">
+        Uvoze se plan i početna stanja računa. Ne dodaju se transakcije ni uplate, i ništa neće biti
+        označeno kao plaćeno.
+      </p>
       {error ? (
         <p role="alert" className="mt-4 rounded-xl bg-danger-soft p-3 text-sm text-danger">
           {error}
@@ -383,17 +372,17 @@ const PreviewGroup = ({
 }) => {
   const count = Array.isArray(children) ? children.length : children ? 1 : 0;
   return (
-    <Card className="p-0">
-      <h2 className="border-b px-4 py-3 text-sm font-bold">{title}</h2>
-      <div className="divide-y">
-        {count ? children : <p className="p-4 text-sm text-muted">{empty}</p>}
+    <section className="min-w-0">
+      <h2 className="mb-2 text-lg font-bold">{title}</h2>
+      <div className="divide-y border-y">
+        {count ? children : <p className="py-3 text-sm text-muted">{empty}</p>}
       </div>
-    </Card>
+    </section>
   );
 };
 
 const PreviewRow = ({ title, detail }: { title: string; detail: string }) => (
-  <div className="px-4 py-3">
+  <div className="py-3">
     <p className="break-words font-semibold">{title}</p>
     <p className="mt-0.5 text-sm text-muted">{detail}</p>
   </div>

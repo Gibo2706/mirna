@@ -303,8 +303,8 @@ test('Blueprint preview imports a complete plan locally without inventing histor
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
   await page.getByRole('button', { name: /Već imam finansijski plan/ }).click();
-  await expect(page.getByText('Mirna Plan Blueprint v1')).toBeVisible();
-  await page.getByRole('button', { name: 'Imam JSON' }).click();
+  await expect(page.getByRole('heading', { name: 'Prenesite već dogovoren plan' })).toBeVisible();
+  await page.getByRole('button', { name: 'Imam odgovor' }).click();
   const blueprint = {
     planBlueprintVersion: 1,
     currency: 'RSD',
@@ -402,7 +402,7 @@ test('Blueprint preview imports a complete plan locally without inventing histor
       },
     ],
   };
-  await page.getByLabel('Mirna Plan Blueprint v1').fill(JSON.stringify(blueprint));
+  await page.getByLabel('Odgovor koji ste dobili').fill(JSON.stringify(blueprint));
   await page.getByRole('button', { name: 'Proveri plan' }).click();
   await expect(page.getByRole('heading', { name: 'Plan je spreman za proveru' })).toBeVisible();
   const importButton = page.getByRole('button', { name: 'Uvezi plan' });
@@ -439,12 +439,12 @@ test('Patch preview changes only reviewed planning values and stays usable on mo
   const actualBefore = await readDatabaseJson(page, ['accounts', 'transactions', 'debtPayments']);
   await page.goto('/more/ai-plan');
   await page
-    .getByText('Predloži izmene postojećeg plana', { exact: true })
+    .getByText('Izmeni postojeći plan', { exact: true })
     .locator('xpath=ancestor::button[1]')
     .click();
-  await expect(page.getByText('Mirna Plan Patch v1')).toBeVisible();
-  await page.getByRole('button', { name: 'Imam Patch JSON' }).click();
-  await page.getByLabel('Mirna Plan Patch v1').fill(
+  await expect(page.getByRole('heading', { name: 'Izmena plana' })).toBeVisible();
+  await page.getByRole('button', { name: 'Imam odgovor' }).click();
+  await page.getByLabel('Odgovor koji ste dobili').fill(
     JSON.stringify({
       planPatchVersion: 1,
       operations: [
@@ -457,12 +457,12 @@ test('Patch preview changes only reviewed planning values and stays usable on mo
       ],
     }),
   );
-  await page.getByRole('button', { name: 'Prikaži razlike' }).click();
+  await page.getByRole('button', { name: 'Prikaži izmene' }).click();
   await expect(page.getByRole('heading', { name: 'Proverite svaku izmenu' })).toBeVisible();
   await expect(page.getByText('15.000 RSD', { exact: true })).toBeVisible();
   for (const width of [360, 390, 412, 430]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(page.getByRole('button', { name: 'Primeni izmene' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Sačuvaj izmene' })).toBeVisible();
     await expect
       .poll(() =>
         page.evaluate(
@@ -471,7 +471,7 @@ test('Patch preview changes only reviewed planning values and stays usable on mo
       )
       .toBe(true);
   }
-  await page.getByRole('button', { name: 'Primeni izmene' }).click();
+  await page.getByRole('button', { name: 'Sačuvaj izmene' }).click();
   await expect(page.getByRole('heading', { name: 'AI pomoć za plan' })).toBeVisible();
   expect(await readDatabaseJson(page, ['accounts', 'transactions', 'debtPayments'])).toBe(
     actualBefore,
@@ -501,11 +501,11 @@ test('Patch safely adds a goal with a new protected zero-balance account', async
   const transactionsBefore = await readDatabaseJson(page, ['transactions', 'debtPayments']);
   await page.goto('/more/ai-plan');
   await page
-    .getByText('Predloži izmene postojećeg plana', { exact: true })
+    .getByText('Izmeni postojeći plan', { exact: true })
     .locator('xpath=ancestor::button[1]')
     .click();
-  await page.getByRole('button', { name: 'Imam Patch JSON' }).click();
-  await page.getByLabel('Mirna Plan Patch v1').fill(
+  await page.getByRole('button', { name: 'Imam odgovor' }).click();
+  await page.getByLabel('Odgovor koji ste dobili').fill(
     JSON.stringify({
       planPatchVersion: 1,
       operations: [
@@ -524,11 +524,11 @@ test('Patch safely adds a goal with a new protected zero-balance account', async
       ],
     }),
   );
-  await page.getByRole('button', { name: 'Prikaži razlike' }).click();
+  await page.getByRole('button', { name: 'Prikaži izmene' }).click();
   await expect(page.getByText('0 RSD — ne dodaje se novac', { exact: true })).toBeVisible();
   await expect(page.getByText('Štednja — sintetička biblioteka', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Primeni izmene' }).click();
-  await expect(page.getByText('Pregledane izmene su primenjene.')).toBeVisible();
+  await page.getByRole('button', { name: 'Sačuvaj izmene' }).click();
+  await expect(page.getByText('Izmene plana su sačuvane.')).toBeVisible();
 
   const state = JSON.parse(
     await readDatabaseJson(page, ['accounts', 'transactions', 'debtPayments', 'goals']),
@@ -654,8 +654,8 @@ test('forecast semantics, storage protection, and contextual Quick Add stay usab
     await expect(page.getByRole('button', { name: 'Dodaj transakciju' })).toHaveCount(0);
 
     await page.goto('/more/data');
-    await expect(page.getByRole('heading', { name: 'Podaci, backup i izvoz' })).toBeVisible();
-    await expect(page.getByText('Standardna zaštita', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Rezervna kopija i podaci' })).toBeVisible();
+    await expect(page.getByText('Zaštita nije uključena', { exact: true })).toBeVisible();
     await expect(page.getByText('2,1 MB', { exact: true })).toBeVisible();
     await expect(page.getByText('~10,2 GB', { exact: true })).toBeVisible();
     await expect(page.getByText(/Best effort|Persistent/)).toHaveCount(0);
@@ -713,7 +713,7 @@ test('installed PWA cold reload keeps the dashboard available offline', async ({
   for (const route of ['Mesec', 'Ciljevi', 'Prognoza', 'Više']) {
     await navigate(page, route);
   }
-  await page.getByRole('link', { name: /Backup, uvoz i izvoz/ }).click();
+  await page.getByRole('link', { name: /Rezervna kopija i podaci/ }).click();
   const markdownDownloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: /Preuzmi: Sažetak za ChatGPT/ }).click();
   const markdownDownload = await markdownDownloadPromise;
@@ -1091,16 +1091,16 @@ test('forecast scenario is isolated and JSON/Markdown export can restore data', 
   await expect(september).toContainText('241.000 RSD');
 
   await navigate(page, 'Više');
-  await page.getByRole('link', { name: /Backup, uvoz i izvoz/ }).click();
+  await page.getByRole('link', { name: /Rezervna kopija i podaci/ }).click();
 
   const backupDownloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: /Izvezi: Kompletan JSON backup/ }).click();
+  await page.getByRole('button', { name: 'Preuzmi rezervnu kopiju' }).click();
   const backupDownload = await backupDownloadPromise;
   const backupPath = await backupDownload.path();
   if (!backupPath) throw new Error('JSON backup nije sačuvan na disk.');
   const backupText = await readFile(backupPath, 'utf8');
   expect(backupText).toContain(`"version": "${APPLICATION_VERSION}"`);
-  await expect(page.getByText('Backup je svež — napravljen danas.')).toBeVisible();
+  await expect(page.getByText('Poslednja kopija: danas.')).toBeVisible();
 
   const markdownDownloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: /Preuzmi: Sažetak za ChatGPT/ }).click();
@@ -1120,7 +1120,7 @@ test('forecast scenario is isolated and JSON/Markdown export can restore data', 
   expect(markdown).toContain('## Major irregular expenses — last 180 days');
   expect(markdown).toContain('### Expense reconciliation');
 
-  await page.getByRole('button', { name: 'Obriši' }).click();
+  await page.getByRole('button', { name: 'Obriši sve podatke' }).click();
   await page.getByRole('button', { name: 'Obriši sve' }).click();
   await expect(
     page.getByRole('heading', { name: /Koliko vam ostaje do kraja meseca/ }),
@@ -1230,7 +1230,7 @@ test('10,000-transaction fixture keeps startup and core interactions responsive'
   timings.forecast = Date.now() - startedAt;
 
   await navigate(page, 'Više');
-  await page.getByRole('link', { name: /Backup, uvoz i izvoz/ }).click();
+  await page.getByRole('link', { name: /Rezervna kopija i podaci/ }).click();
   startedAt = Date.now();
   const exportDownloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: /Preuzmi: Sažetak za ChatGPT/ }).click();
@@ -1310,7 +1310,7 @@ test('direct routes reload and supported viewports have no horizontal page overf
     ['/more/income', /Planirani prihodi/i],
     ['/more/debts', /^Dugovi$/i],
     ['/more/events', /Planirani događaji/i],
-    ['/more/data', /Podaci, backup i izvoz/i],
+    ['/more/data', /^Rezervna kopija i podaci$/i],
     ['/more/ai-plan', /^AI pomoć za plan$/i],
     ['/more/help', /^Pomoć i vodič$/i],
     ['/more/about', /^O aplikaciji$/i],

@@ -1,8 +1,7 @@
 import { useRef, useState } from 'react';
-import { ArrowLeft, ClipboardCopy, Share2, ShieldCheck, Upload } from 'lucide-react';
+import { ArrowLeft, ClipboardCopy, Share2, Upload } from 'lucide-react';
 import type { FinanceSnapshot } from '@/domain/types';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { Field, Textarea } from '@/components/ui/Field';
 import { useToast } from '@/components/ToastProvider';
 import { copyText } from '@/features/export/backup';
@@ -14,15 +13,28 @@ import {
   preparePlanPatch,
   type PreparedPlanPatch,
 } from './patch';
+import { patchFieldLabel, patchValueText } from './patchPreviewText';
 
 type Step = 'instructions' | 'input' | 'preview';
 
 const operationLabel = {
-  create: 'NOVO',
-  update: 'IZMENA',
-  archive: 'ARHIVA',
-  addGoalWithProtectedAccount: 'NOVI CILJ + RAČUN',
+  create: 'Novo',
+  update: 'Izmena',
+  archive: 'Arhiviranje',
+  addGoalWithProtectedAccount: 'Novi cilj i račun',
 } as const;
+
+const entityLabel: Record<PreparedPlanPatch['operations'][number]['entity'], string> = {
+  account: 'Račun',
+  plannedIncome: 'Planirani prihod',
+  fixedCommitment: 'Fiksna obaveza',
+  variableBudget: 'Promenljivi budžet',
+  goal: 'Cilj',
+  debt: 'Dug',
+  plannedEvent: 'Planirani događaj',
+  salaryScenario: 'Scenario plate',
+  quickAddPreset: 'Prečica za brzi unos',
+};
 
 export const PatchWorkflow = ({
   snapshot,
@@ -44,17 +56,17 @@ export const PatchWorkflow = ({
     setError('');
     if (!navigator.share) {
       await copyText(prompt);
-      success('Deljenje nije podržano; uputstvo i kontekst su kopirani.');
+      success('Deljenje ovde nije moguće. Uputstvo je kopirano.');
       return;
     }
     try {
       await navigator.share({
-        title: 'Mirna Plan Patch v1',
+        title: 'Mirna — uputstvo za izmenu plana',
         text: prompt,
       });
     } catch (caught) {
       if (caught instanceof DOMException && caught.name === 'AbortError') return;
-      setError('Uputstvo nije podeljeno. Možete ga kopirati.');
+      setError('Uputstvo nije podeljeno. Možete da ga kopirate.');
     }
   };
 
@@ -67,51 +79,48 @@ export const PatchWorkflow = ({
       setPrepared(nextPrepared);
       setStep('preview');
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Predlog nije validan.');
+      setError(
+        caught instanceof Error
+          ? `Odgovor nije prihvaćen. Pošaljite ovu poruku u istom razgovoru i zatražite ispravku: „${caught.message}“`
+          : 'Odgovor nije prihvaćen. Zatražite ispravljen odgovor u istom razgovoru.',
+      );
     }
   };
 
   if (step === 'instructions') {
     return (
-      <section>
+      <section className="max-w-2xl">
         <button
           className="mb-5 flex min-h-11 items-center gap-2 text-sm font-semibold text-muted"
           onClick={onBack}
         >
           <ArrowLeft size={18} /> AI pomoć za plan
         </button>
-        <p className="text-sm font-semibold text-accent">Mirna Plan Patch v1</p>
-        <h2 className="mt-1 text-2xl font-extrabold tracking-tight">
-          Predložite izmene postojećeg plana
-        </h2>
-        <p className="mt-3 max-w-2xl leading-7 text-muted">
-          Mirna pravi mašinski čitljiv kontekst bez istorije transakcija. AI razgovor vraća samo
-          predlog planerskih izmena, a vi pregledate svaku razliku.
+        <p className="leading-7">
+          Kopirajte uputstvo i pošaljite ga u razgovor sa AI. Zatim se vratite ovde i nalepite
+          odgovor.
         </p>
-        <div className="mt-6 flex items-start gap-3 rounded-2xl bg-warning-soft p-4 text-sm">
-          <ShieldCheck className="mt-0.5 shrink-0 text-warning" size={19} />
-          <p>
-            <strong>Ovaj prompt sadrži trenutni plan i high-level stanja.</strong> Mirna ga nigde ne
-            šalje. Tekst napušta uređaj samo kada ga vi kopirate ili podelite.
-          </p>
-        </div>
+        <p className="mt-4 text-sm leading-6 text-warning">
+          Uputstvo sadrži vaš plan, stanja računa, dugove i beleške iz plana, ali ne i transakcije.
+          Mirna ga nigde ne šalje. Ko dobije tekst, može da ga pročita.
+        </p>
         <div className="mt-6 grid gap-3 sm:grid-cols-2">
           <Button
             size="lg"
             onClick={() => {
               void copyText(prompt)
-                .then(() => success('Patch uputstvo i kontekst su kopirani.'))
-                .catch(() => setError('Sadržaj nije kopiran. Pokušajte ponovo.'));
+                .then(() => success('Uputstvo je kopirano.'))
+                .catch(() => setError('Uputstvo nije kopirano. Pokušajte ponovo.'));
             }}
           >
-            <ClipboardCopy size={18} /> Kopiraj uputstvo i kontekst
+            <ClipboardCopy size={18} /> Kopiraj uputstvo
           </Button>
           <Button size="lg" variant="secondary" onClick={() => void sharePrompt()}>
             <Share2 size={18} /> Podeli
           </Button>
         </div>
         <Button className="mt-3 w-full" variant="outline" onClick={() => setStep('input')}>
-          Imam Patch JSON
+          Imam odgovor
         </Button>
         {error ? (
           <p role="alert" className="mt-3 rounded-xl bg-danger-soft p-3 text-sm text-danger">
@@ -124,25 +133,23 @@ export const PatchWorkflow = ({
 
   if (step === 'input') {
     return (
-      <section>
+      <section className="max-w-2xl">
         <button
           className="mb-5 flex min-h-11 items-center gap-2 text-sm font-semibold text-muted"
           onClick={() => setStep('instructions')}
         >
           <ArrowLeft size={18} /> Uputstvo
         </button>
-        <p className="text-sm font-semibold text-accent">Lokalna provera</p>
-        <h2 className="mt-1 text-2xl font-extrabold tracking-tight">Nalepite Plan Patch JSON</h2>
-        <p className="mt-2 leading-7 text-muted">
-          Provera odbija nepoznate reference i svaki pokušaj izmene istorijskih finansijskih
-          podataka.
+        <h2 className="text-lg font-bold">Nalepite odgovor</h2>
+        <p className="mt-1 mb-5 text-sm leading-6 text-muted">
+          Nalepite ceo odgovor, bez dodatnog teksta. Ništa se ne menja dok ne potvrdite.
         </p>
-        <Field label="Mirna Plan Patch v1">
+        <Field label="Odgovor koji ste dobili">
           <Textarea
-            className="mt-5 min-h-72 font-mono text-sm"
+            className="min-h-72"
             value={raw}
             onChange={(event) => setRaw(event.target.value)}
-            placeholder='{"planPatchVersion":1,"operations":[...]}'
+            placeholder="Nalepite odgovor ovde"
           />
         </Field>
         <input
@@ -154,7 +161,7 @@ export const PatchWorkflow = ({
             const file = event.target.files?.[0];
             if (!file) return;
             if (file.size > MAX_AI_PLAN_INPUT_BYTES) {
-              setError('JSON fajl je prevelik. Maksimalna veličina je 512 KB.');
+              setError('Fajl je prevelik. Može imati najviše 512 KB.');
               if (fileRef.current) fileRef.current.value = '';
               return;
             }
@@ -168,10 +175,10 @@ export const PatchWorkflow = ({
         />
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <Button variant="secondary" onClick={() => fileRef.current?.click()}>
-            <Upload size={17} /> Učitaj JSON fajl
+            <Upload size={17} /> Izaberi fajl sa odgovorom
           </Button>
           <Button disabled={!raw.trim()} onClick={() => validate()}>
-            Prikaži razlike
+            Prikaži izmene
           </Button>
         </div>
         {error ? (
@@ -185,78 +192,69 @@ export const PatchWorkflow = ({
 
   if (!prepared) return null;
   return (
-    <section>
+    <section className="max-w-2xl">
       <button
         className="mb-5 flex min-h-11 items-center gap-2 text-sm font-semibold text-muted"
         onClick={() => setStep('input')}
       >
-        <ArrowLeft size={18} /> Izmeni JSON
+        <ArrowLeft size={18} /> Izmeni odgovor
       </button>
-      <p className="text-sm font-semibold text-accent">Pregled pre primene</p>
-      <h2 className="mt-1 text-2xl font-extrabold tracking-tight">Proverite svaku izmenu</h2>
-      <p className="mt-2 leading-7 text-muted">
-        Mirna je proverila dozvoljena polja i reference. Finansijski smisao predloga i dalje
-        potvrđujete vi.
+      <h2 className="text-lg font-bold">Proverite svaku izmenu</h2>
+      <p className="mt-1 text-sm leading-6 text-muted">
+        Proverite da li su iznosi i datumi tačni. Izmene još nisu sačuvane.
       </p>
 
-      <div className="mt-6 grid gap-3">
+      <div className="mt-6 grid gap-7">
         {prepared.operations.length ? (
           prepared.operations.map((operation) => (
-            <Card key={operation.index} className="p-0">
-              <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
-                <div>
-                  <p
-                    className={`text-[0.68rem] font-bold ${
-                      operation.op === 'archive'
-                        ? 'text-warning'
-                        : operation.op === 'create' ||
-                            operation.op === 'addGoalWithProtectedAccount'
-                          ? 'text-accent'
-                          : 'text-muted'
-                    }`}
-                  >
-                    {operationLabel[operation.op]}
-                  </p>
-                  <h3 className="break-words font-bold">{operation.label}</h3>
-                </div>
-                <span className="text-xs text-muted">{operation.entity}</span>
-              </div>
-              <div className="divide-y">
+            <section key={operation.index} className="min-w-0">
+              <h3 className="break-words font-bold">{operation.label}</h3>
+              <p
+                className={`mt-0.5 mb-2 text-sm ${
+                  operation.op === 'archive' ? 'text-warning' : 'text-muted'
+                }`}
+              >
+                {operation.op === 'addGoalWithProtectedAccount'
+                  ? operationLabel[operation.op]
+                  : `${operationLabel[operation.op]} · ${entityLabel[operation.entity]}`}
+              </p>
+              <div className="divide-y border-y">
                 {operation.changes.map((change) => (
                   <div
                     key={change.field}
-                    className="grid gap-1 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:items-center"
+                    className="grid gap-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:items-center"
                   >
-                    <p className="text-sm font-semibold">{change.label}</p>
+                    <p className="text-sm font-semibold">
+                      {patchFieldLabel(change.field, change.label)}
+                    </p>
                     <div className="min-w-0 text-sm">
                       {change.before !== undefined ? (
                         <>
                           <span className="break-words text-muted line-through">
-                            {change.before}
+                            {patchValueText(change.field, change.before, snapshot)}
                           </span>
                           <span className="mx-2 text-muted" aria-hidden="true">
                             →
                           </span>
                         </>
                       ) : null}
-                      <strong className="break-words">{change.after}</strong>
+                      <strong className="break-words">
+                        {patchValueText(change.field, change.after, snapshot)}
+                      </strong>
                     </div>
                   </div>
                 ))}
               </div>
-            </Card>
+            </section>
           ))
         ) : (
-          <p className="rounded-xl bg-surface-2 p-4 text-sm text-muted">
-            Predlog ne sadrži izmene.
-          </p>
+          <p className="text-sm text-muted">U odgovoru nema izmena.</p>
         )}
       </div>
-      <div className="mt-5 rounded-2xl bg-accent-soft p-4 text-sm">
-        Stvarne transakcije, postojeća stanja računa, uplate dugova i plaćeni statusi ne mogu biti
-        promenjeni ovim formatom. Novi namenski račun za cilj uvek počinje od 0 RSD i ne stvara
-        novac.
-      </div>
+      <p className="mt-5 text-sm leading-6 text-muted">
+        Transakcije, stanja računa, uplate dugova i ono što je već plaćeno ostaju isti. Novi račun
+        za cilj počinje od 0 RSD.
+      </p>
       {error ? (
         <p role="alert" className="mt-4 rounded-xl bg-danger-soft p-3 text-sm text-danger">
           {error}
@@ -271,16 +269,16 @@ export const PatchWorkflow = ({
             setError('');
             void applyPlanPatch(prepared)
               .then(() => {
-                success('Pregledane izmene su primenjene.');
+                success('Izmene plana su sačuvane.');
                 onBack();
               })
               .catch((caught) => {
-                setError(caught instanceof Error ? caught.message : 'Izmene nisu primenjene.');
+                setError(caught instanceof Error ? caught.message : 'Izmene nisu sačuvane.');
                 setSaving(false);
               });
           }}
         >
-          {saving ? 'Primenjujem…' : 'Primeni izmene'}
+          {saving ? 'Čuvam…' : 'Sačuvaj izmene'}
         </Button>
         <Button variant="ghost" disabled={saving} onClick={onBack}>
           Odustani
