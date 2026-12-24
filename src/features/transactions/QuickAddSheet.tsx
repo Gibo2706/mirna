@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowRightLeft, ArrowUpRight, Check, WalletCards } from 'lucide-react';
-import type { FinanceSnapshot, QuickAddPreset, TransactionType } from '@/domain/types';
-import { calculateAccountBalances } from '@/domain/calculations';
+import type {
+  FinanceSnapshot,
+  LedgerTransaction,
+  QuickAddPreset,
+  TransactionType,
+} from '@/domain/types';
+import { AccountPicker } from './AccountPicker';
 import { getProtectedSpendingImpacts, protectedSpendingDescription } from './protectedSpending';
 import { saveTransaction } from '@/db/commands';
 import { createId } from '@/lib/id';
@@ -15,22 +20,40 @@ import { useToast } from '@/components/ToastProvider';
 
 type EntryType = Extract<TransactionType, 'income' | 'expense' | 'transfer'>;
 
+/** The only fields a repeated entry takes over; links to plans, goals and debts never pass. */
+export type RepeatedEntry = Pick<
+  LedgerTransaction,
+  'amount' | 'accountId' | 'toAccountId' | 'categoryId' | 'description'
+> & { type: EntryType };
+
+const repeatPreset = (entry: RepeatedEntry): QuickAddPreset => ({
+  id: 'repeat',
+  name: 'Ponovi transakciju',
+  emoji: '•',
+  type: 'expense',
+  amount: entry.amount,
+  position: 99,
+  active: true,
+});
+
 export const QuickAddSheet = ({
   open,
   onOpenChange,
   snapshot,
+  repeat,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   snapshot: FinanceSnapshot;
+  repeat?: RepeatedEntry | null;
 }) => {
   const { success } = useToast();
   const [preset, setPreset] = useState<QuickAddPreset | null>(null);
   const [type, setType] = useState<EntryType>('expense');
   const [amount, setAmount] = useState(0);
-  const [accountId, setAccountId] = useState('');
-  const [toAccountId, setToAccountId] = useState('');
-  const [categoryId, setCategoryId] = useState('');
+  const [chosenAccountId, setAccountId] = useState('');
+  const [chosenToAccountId, setToAccountId] = useState('');
+  const [chosenCategoryId, setCategoryId] = useState('');
   const [date, setDate] = useState(todayIso());
   const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
@@ -39,30 +62,46 @@ export const QuickAddSheet = ({
   const [error, setError] = useState('');
   const savingRef = useRef(false);
 
-  const balances = useMemo(
-    () => calculateAccountBalances(snapshot.accounts, snapshot.transactions),
-    [snapshot.accounts, snapshot.transactions],
-  );
-  const savingsImpact = protectedSpendingDescription(
-    getProtectedSpendingImpacts(snapshot, { type, accountId, toAccountId, amount }),
-  );
   const accounts = snapshot.accounts.filter((account) => !account.archived);
   const categories = snapshot.categories.filter(
     (category) => !category.archived && category.kind === type,
   );
+  // Only an offered choice counts. A default, preset or repeated entry may point to something
+  // archived, and the form must then ask instead of using it unseen.
+  const accountId = accounts.find((account) => account.id === chosenAccountId)?.id ?? '';
+  const destinations = accounts.filter((account) => account.id !== accountId);
+  const toAccountId = destinations.find((account) => account.id === chosenToAccountId)?.id ?? '';
+  const categoryId = categories.find((category) => category.id === chosenCategoryId)?.id ?? '';
+  const accountHint = (id: string) =>
+    snapshot.accounts.some((account) => account.id === id && account.archived)
+      ? 'Raniji račun je arhiviran. Izaberite drugi.'
+      : undefined;
+  const categoryHint = snapshot.categories.some(
+    (category) => category.id === chosenCategoryId && category.archived,
+  )
+    ? 'Ranija kategorija je arhivirana. Izaberite drugu.'
+    : undefined;
+  // Reads the whole ledger, so only while its result is on screen.
+  const savingsImpact = confirmOpen
+    ? protectedSpendingDescription(
+        getProtectedSpendingImpacts(snapshot, { type, accountId, toAccountId, amount }),
+      )
+    : '';
   const presets = [...snapshot.presets]
     .filter((item) => item.active)
     .sort((left, right) => left.position - right.position);
 
   const reset = () => {
-    setPreset(null);
-    setType('expense');
-    setAmount(0);
-    setAccountId(snapshot.settingsRecord.defaultAccountId ?? accounts[0]?.id ?? '');
-    setToAccountId('');
-    setCategoryId('');
+    setPreset(repeat ? repeatPreset(repeat) : null);
+    setType(repeat?.type ?? 'expense');
+    setAmount(repeat?.amount ?? 0);
+    setAccountId(
+      repeat?.accountId ?? snapshot.settingsRecord.defaultAccountId ?? accounts[0]?.id ?? '',
+    );
+    setToAccountId(repeat?.toAccountId ?? '');
+    setCategoryId(repeat?.categoryId ?? '');
     setDate(todayIso());
-    setDescription('');
+    setDescription(repeat?.description ?? '');
     setNotes('');
     setSaving(false);
     setConfirmOpen(false);
@@ -120,7 +159,7 @@ export const QuickAddSheet = ({
         date,
         description: description.trim(),
         notes: notes.trim() || undefined,
-        source: preset ? 'quick-add' : 'manual',
+        source: preset && !repeat ? 'quick-add' : 'manual',
         createdAt: new Date().toISOString(),
       });
       success(type === 'transfer' ? 'Transfer je sačuvan.' : 'Transakcija je sačuvana.');
@@ -240,38 +279,35 @@ export const QuickAddSheet = ({
                 placeholder="0"
               />
             </Field>
-            <Field label={type === 'transfer' ? 'Sa računa' : 'Račun'}>
-              <Select value={accountId} onChange={(event) => setAccountId(event.target.value)}>
-                <option value="">Izaberite račun</option>
-                {accounts.map((account) => (
-                  <option key={account.id} value={account.id}>
-                    {account.name} · {formatRsd(balances[account.id] ?? 0)}
-                    {account.protected ? ' · štednja' : ''}
-                  </option>
-                ))}
-              </Select>
+            <Field
+              label={type === 'transfer' ? 'Sa računa' : 'Račun'}
+              hint={accountHint(chosenAccountId)}
+            >
+              <AccountPicker
+                snapshot={snapshot}
+                value={accountId}
+                onChange={(event) => setAccountId(event.target.value)}
+              />
             </Field>
             {type === 'transfer' ? (
               <>
-                <Field label="Na račun" hint="Transfer se ne računa kao prihod ili trošak.">
-                  <Select
+                <Field
+                  label="Na račun"
+                  hint={
+                    accountHint(chosenToAccountId) ?? 'Transfer se ne računa kao prihod ili trošak.'
+                  }
+                >
+                  <AccountPicker
+                    snapshot={snapshot}
+                    accountIds={destinations.map((account) => account.id)}
+                    placeholder="Izaberite ciljni račun"
                     value={toAccountId}
                     onChange={(event) => setToAccountId(event.target.value)}
-                  >
-                    <option value="">Izaberite ciljni račun</option>
-                    {accounts
-                      .filter((account) => account.id !== accountId)
-                      .map((account) => (
-                        <option key={account.id} value={account.id}>
-                          {account.name} · {formatRsd(balances[account.id] ?? 0)}
-                          {account.protected ? ' · štednja' : ''}
-                        </option>
-                      ))}
-                  </Select>
+                  />
                 </Field>
               </>
             ) : (
-              <Field label="Kategorija">
+              <Field label="Kategorija" hint={categoryHint}>
                 <Select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
                   <option value="">Izaberite kategoriju</option>
                   {categories.map((category) => (
@@ -289,8 +325,15 @@ export const QuickAddSheet = ({
                 placeholder="Na šta se odnosi?"
               />
             </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Datum">
+            <div className="grid gap-4 sm:grid-cols-2 sm:items-start">
+              <Field
+                label="Datum"
+                hint={
+                  date > todayIso()
+                    ? 'Datum je u budućnosti, ali se iznos odmah računa u stanje.'
+                    : undefined
+                }
+              >
                 <Input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
               </Field>
               <Field label="Beleška (opciono)">
@@ -320,9 +363,11 @@ export const QuickAddSheet = ({
                 )}
               </Button>
             </div>
-            <Button type="button" variant="ghost" onClick={() => setPreset(null)}>
-              <WalletCards size={18} /> Nazad na presete
-            </Button>
+            {repeat ? null : (
+              <Button type="button" variant="ghost" onClick={() => setPreset(null)}>
+                <WalletCards size={18} /> Nazad na presete
+              </Button>
+            )}
           </form>
         )}
       </Sheet>
