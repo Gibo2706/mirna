@@ -572,7 +572,7 @@ export const OnboardingPage = ({
         <input
           ref={backupInputRef}
           type="file"
-          accept="application/json,.json"
+          accept=".json,.txt,application/json,text/plain"
           className="sr-only"
           onChange={(event) => {
             const file = event.target.files?.[0];

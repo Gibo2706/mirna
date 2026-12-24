@@ -39,7 +39,14 @@ import {
   readRawFinanceDataInTransaction,
   replaceFinanceDataInTransaction,
 } from '@/db/finance-data';
-import { auditFinanceDataChanges, auditedFinanceTransaction } from '@/db/sync/mutation-audit';
+import { resetAllFinanceData } from '@/db/commands';
+import { ACTIVE_SYNC_VAULT_RECORD_ID } from '@/db/sync/records';
+import {
+  auditFinanceDataChanges,
+  auditedFinanceTransaction,
+  MAX_SYNC_MUTATION_GROUP_SIZE,
+  syncMutationAuditTables,
+} from '@/db/sync/mutation-audit';
 import { readFinanceData } from '@/db/queries';
 
 export const BACKUP_SCHEMA_VERSION = 3;
@@ -165,6 +172,9 @@ export function describeImportSchemaVersion(version: ImportPreview['sourceSchema
   }
 }
 
+const INVALID_BACKUP_MESSAGE =
+  'Backup nije validan ili nije u podržanom formatu. Izaberite drugi fajl iz aplikacije Mirna.';
+
 export function parseBackup(raw: string): ImportPreview {
   let json: unknown;
   try {
@@ -174,10 +184,9 @@ export function parseBackup(raw: string): ImportPreview {
   }
   const result = anyBackupEnvelopeSchema.safeParse(json);
   if (!result.success) {
-    const first = result.error.issues[0];
-    throw new Error(
-      `Backup nije validan: ${first?.path.join('.') || 'format'} — ${first?.message ?? 'greška'}`,
-    );
+    // Only custom issues carry our own Serbian text; the rest is English validator output.
+    const own = result.error.issues.find((issue) => issue.code === 'custom');
+    throw new Error(own ? `Backup nije validan: ${own.message}` : INVALID_BACKUP_MESSAGE);
   }
   const sourceSchemaVersion = result.data.schemaVersion;
   const envelope =
@@ -209,12 +218,37 @@ export function parseBackup(raw: string): ImportPreview {
   };
 }
 
+export class BackupLimitError extends Error {
+  constructor(count: number) {
+    super(
+      `Uvoz nije primenjen. Broj promena je ${count.toLocaleString('sr-Latn-RS')}. Sinhronizacija podržava najviše ${MAX_SYNC_MUTATION_GROUP_SIZE.toLocaleString('sr-Latn-RS')} promena odjednom. Prvo sačuvajte kopiju sadašnjih podataka. Zatim izaberite „Isključi samo ovaj uređaj“ i ponovite uvoz. Ostali uređaji zadržavaju svoje podatke. Ako kasnije ponovo povežete ovaj uređaj, sinhronizovana kopija zameniće uvezene podatke.`,
+    );
+  }
+}
+
+export async function hasSyncVault(): Promise<boolean> {
+  return Boolean(await db.syncVault.get(ACTIVE_SYNC_VAULT_RECORD_ID));
+}
+
+export async function resetLocalFinanceData(): Promise<void> {
+  // The nested reset must hold the same lock as the vault check, even across tabs.
+  await db.transaction('rw', [...financeTables(), ...syncMutationAuditTables()], async () => {
+    if (await hasSyncVault()) {
+      throw new Error('Pre brisanja isključite sinhronizaciju samo na ovom uređaju.');
+    }
+    await resetAllFinanceData();
+  });
+}
+
 export async function replaceWithBackup(preview: ImportPreview): Promise<void> {
   const { data } = preview.envelope;
   await auditedFinanceTransaction(financeTables(), async (audit) => {
     const previous = await readRawFinanceDataInTransaction(db);
-    await replaceFinanceDataInTransaction(db, data);
     await auditFinanceDataChanges(audit, previous, data);
+    if (audit.pendingCount > MAX_SYNC_MUTATION_GROUP_SIZE) {
+      throw new BackupLimitError(audit.pendingCount);
+    }
+    await replaceFinanceDataInTransaction(db, data);
   });
 }
 
