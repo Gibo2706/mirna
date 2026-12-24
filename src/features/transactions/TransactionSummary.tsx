@@ -1,23 +1,28 @@
 import type { Account, LedgerTransaction } from '@/domain/types';
 import { formatDate } from '@/lib/dates';
-import { formatRsd, formatSignedRsd } from '@/lib/format';
-
-const amountLabel = ({ type, amount }: LedgerTransaction) => {
-  if (type === 'expense') return `−${formatRsd(amount)}`;
-  if (type === 'transfer') return formatRsd(amount);
-  return formatSignedRsd(amount);
-};
+import { amountLabel } from './historyLabels';
 
 export const TransactionSummary = ({
   transaction,
   accounts,
+  category,
+  showDate = true,
 }: {
   transaction: LedgerTransaction;
   accounts: ReadonlyMap<string, Account>;
+  category?: string;
+  /** Off when the row already sits under its date. */
+  showDate?: boolean;
 }) => {
   const { type, date, accountId, toAccountId, description } = transaction;
   const from = accounts.get(accountId)?.name;
   const to = toAccountId && accounts.get(toAccountId)?.name;
+  const details = [
+    showDate && formatDate(date),
+    type === 'adjustment' && 'Korekcija stanja',
+    from && (to ? `${from} → ${to}` : from),
+    category,
+  ].filter(Boolean);
 
   return (
     <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1 text-sm">
@@ -27,12 +32,7 @@ export const TransactionSummary = ({
       >
         {amountLabel(transaction)}
       </p>
-      <p className="col-span-2 wrap-anywhere text-xs leading-5 text-muted">
-        {formatDate(date)}
-        {type === 'adjustment' && ' · Korekcija stanja'}
-        {from && ` · ${from}`}
-        {to && ` → ${to}`}
-      </p>
+      <p className="col-span-2 wrap-anywhere text-xs leading-5 text-muted">{details.join(' · ')}</p>
     </div>
   );
 };
