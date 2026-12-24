@@ -50,6 +50,12 @@ export const plannedIncomeOccurrenceKey = (
 /** The planned date, or month for monthly income, that a stored key was created for. */
 export const occurrencePeriod = (key: string): string => key.slice(key.lastIndexOf(':') + 1);
 
+const SETTLED_LENGTH = { weekly: 10, monthly: 7, yearly: 4 } as const;
+
+/** Monthly and yearly plans settle one period, whatever day their keys name. */
+export const settledPeriod = (key: string, frequency: CommitmentFrequency): string =>
+  occurrencePeriod(key).slice(0, SETTLED_LENGTH[frequency]);
+
 export const isCommitmentPayment = (
   transaction: LedgerTransaction,
   commitmentId: string,
@@ -79,10 +85,9 @@ const findSettlement = (
 ): LedgerTransaction | undefined => {
   const exact = settled.find((transaction) => transaction.occurrenceKey === key);
   if (exact || frequency === 'weekly') return exact;
-  const length = frequency === 'monthly' ? 7 : 4;
+  const period = date.slice(0, SETTLED_LENGTH[frequency]);
   return settled.find(
-    (transaction) =>
-      occurrencePeriod(transaction.occurrenceKey!).slice(0, length) === date.slice(0, length),
+    (transaction) => settledPeriod(transaction.occurrenceKey!, frequency) === period,
   );
 };
 

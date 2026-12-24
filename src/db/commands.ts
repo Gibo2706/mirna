@@ -1,7 +1,14 @@
 import { calculateAccountBalances, calculateDebtProgress } from '@/domain/calculations';
-import { getCommitmentOccurrences, getPlannedIncomeOccurrences } from '@/domain/recurrence';
+import {
+  getCommitmentOccurrences,
+  getPlannedIncomeOccurrences,
+  isCommitmentPayment,
+  isPlannedIncomeReceipt,
+  settledPeriod,
+} from '@/domain/recurrence';
 import { canLinkCommitmentExpense, commitmentFundingKey } from '@/domain/payments';
 import { isGoalCompletionEvent } from '@/domain/goals';
+import { canonicalizeJson } from '@/domain/sync/canonical';
 import {
   assertAccountCanBeArchived,
   assertCommitmentKeepsHistory,
@@ -47,7 +54,11 @@ import { currentMonthKey, formatDate } from '@/lib/dates';
 import { formatRsd } from '@/lib/format';
 import { createId } from '@/lib/id';
 import { db, financeTables } from './database';
-import { auditedFinanceTransaction, type SyncMutationAudit } from './sync/mutation-audit';
+import {
+  auditedFinanceTransaction,
+  normalizeSyncJsonValue,
+  type SyncMutationAudit,
+} from './sync/mutation-audit';
 
 const nowIso = (): string => new Date().toISOString();
 
@@ -303,6 +314,45 @@ export async function saveTransaction(transaction: LedgerTransaction): Promise<v
   });
 }
 
+/** The records that give a transaction its meaning. */
+const readRelatedRecords = async (
+  transaction: LedgerTransaction,
+  funding?: LedgerTransaction,
+  debtPayment?: DebtPayment,
+) => {
+  const { occurrenceKey = '' } = transaction;
+  const eventId =
+    transaction.plannedEventId ??
+    (occurrenceKey.startsWith('event-funding:')
+      ? occurrenceKey.slice('event-funding:'.length)
+      : undefined);
+  const accountIds = [transaction, funding].flatMap((item) => [item?.accountId, item?.toAccountId]);
+  const [accounts, commitment, plannedIncome, event, debt] = await Promise.all([
+    db.accounts.bulkGet([...new Set(accountIds.filter((id) => id !== undefined))]),
+    transaction.source === 'commitment'
+      ? db.commitments.get(occurrenceKey.slice(0, occurrenceKey.lastIndexOf(':')))
+      : undefined,
+    transaction.plannedIncomeId ? db.plannedIncomes.get(transaction.plannedIncomeId) : undefined,
+    eventId ? db.plannedEvents.get(eventId) : undefined,
+    debtPayment ? db.debts.get(debtPayment.debtId) : undefined,
+  ]);
+  const goalId = transaction.goalId ?? event?.linkedGoalId;
+  const goal = goalId ? await db.goals.get(goalId) : undefined;
+  return { accounts, commitment, plannedIncome, event, goal, debt };
+};
+
+/** What one deletion changed. It lives only in memory, for as long as undo is offered. */
+export interface DeletedTransaction {
+  readonly transaction: LedgerTransaction;
+  readonly funding?: LedgerTransaction;
+  readonly debtPayment?: DebtPayment;
+  /** The event and goal as they were before the deletion changed them. */
+  readonly event?: PlannedEvent;
+  readonly goal?: SavingsGoal;
+  /** The related records as the deletion left them. */
+  readonly related: Awaited<ReturnType<typeof readRelatedRecords>>;
+}
+
 const removeDebtPayment = async (audit: SyncMutationAudit, payment: DebtPayment): Promise<void> => {
   await db.debtPayments.delete(payment.id);
   await audit.delete('debt-payment', payment);
@@ -327,12 +377,28 @@ export async function deleteExternalDebtPayment(paymentId: string): Promise<void
   });
 }
 
-export async function deleteTransaction(transactionId: string): Promise<void> {
-  await auditedFinanceTransaction(
-    [db.accounts, db.transactions, db.plannedEvents, db.goals, db.debtPayments, db.debts],
+/** Returns what `restoreDeletedTransaction` needs, or nothing if it was already deleted. */
+export async function deleteTransaction(
+  transactionId: string,
+): Promise<DeletedTransaction | undefined> {
+  return auditedFinanceTransaction(
+    [
+      db.accounts,
+      db.transactions,
+      db.commitments,
+      db.plannedIncomes,
+      db.plannedEvents,
+      db.goals,
+      db.debtPayments,
+      db.debts,
+    ],
     async (audit) => {
       const transaction = await db.transactions.get(transactionId);
-      if (!transaction) return;
+      if (!transaction) return undefined;
+      let removedFunding: LedgerTransaction | undefined;
+      let removedPayment: DebtPayment | undefined;
+      let previousEvent: PlannedEvent | undefined;
+      let previousGoal: SavingsGoal | undefined;
       const accounts = await db.accounts.toArray();
       const before = calculateAccountBalances(accounts, await db.transactions.toArray());
       if (transaction.occurrenceKey?.startsWith('commitment-funding:')) {
@@ -349,6 +415,7 @@ export async function deleteTransaction(transactionId: string): Promise<void> {
         if (funding) {
           await db.transactions.delete(funding.id);
           await audit.delete('transaction', funding);
+          removedFunding = funding;
         }
       }
       if (transaction.occurrenceKey?.startsWith('event-funding:')) {
@@ -364,6 +431,7 @@ export async function deleteTransaction(transactionId: string): Promise<void> {
           const updatedEvent = { ...event, paidTransactionId: undefined };
           await db.plannedEvents.put(updatedEvent);
           await audit.upsert('planned-event', event, updatedEvent);
+          previousEvent = event;
           const goal = event.linkedGoalId ? await db.goals.get(event.linkedGoalId) : undefined;
           if (goal?.usedAt && isGoalCompletionEvent(goal, event)) {
             const otherCompletion = (
@@ -378,6 +446,7 @@ export async function deleteTransaction(transactionId: string): Promise<void> {
               const updatedGoal = { ...goal, usedAt: undefined };
               await db.goals.put(updatedGoal);
               await audit.upsert('goal', goal, updatedGoal);
+              previousGoal = goal;
             }
           }
           const fundingTransfer = await db.transactions
@@ -387,6 +456,7 @@ export async function deleteTransaction(transactionId: string): Promise<void> {
           if (fundingTransfer) {
             await db.transactions.delete(fundingTransfer.id);
             await audit.delete('transaction', fundingTransfer);
+            removedFunding = fundingTransfer;
           }
         }
       }
@@ -394,6 +464,7 @@ export async function deleteTransaction(transactionId: string): Promise<void> {
         const payment = await db.debtPayments.get(transaction.debtPaymentId);
         if (payment?.transactionId === transaction.id) {
           await removeDebtPayment(audit, payment);
+          removedPayment = payment;
         }
       }
       await db.transactions.delete(transactionId);
@@ -404,6 +475,175 @@ export async function deleteTransaction(transactionId: string): Promise<void> {
         throw new Error(
           'Brisanje bi spustilo stanje računa ispod nule. Prvo ispravite povezano trošenje.',
         );
+      }
+      return {
+        transaction,
+        funding: removedFunding,
+        debtPayment: removedPayment,
+        event: previousEvent,
+        goal: previousGoal,
+        related: await readRelatedRecords(transaction, removedFunding, removedPayment),
+      };
+    },
+  );
+}
+
+const sameRecord = (left: unknown, right: unknown): boolean =>
+  canonicalizeJson(normalizeSyncJsonValue(left ?? null)) ===
+  canonicalizeJson(normalizeSyncJsonValue(right ?? null));
+
+const assertNotSettledAgain = (
+  { transaction, funding }: DeletedTransaction,
+  { commitment, plannedIncome, event }: DeletedTransaction['related'],
+  transactions: LedgerTransaction[],
+): void => {
+  const settles = (plan: FixedCommitment | PlannedIncome, item: LedgerTransaction): boolean =>
+    settledPeriod(item.occurrenceKey!, plan.frequency) ===
+    settledPeriod(transaction.occurrenceKey!, plan.frequency);
+  if (
+    commitment &&
+    transactions.some(
+      (item) => isCommitmentPayment(item, commitment.id) && settles(commitment, item),
+    )
+  ) {
+    throw new Error(
+      `Obaveza „${commitment.name}” je u međuvremenu ponovo plaćena, pa obrisano plaćanje nije vraćeno.`,
+    );
+  }
+  if (
+    plannedIncome &&
+    transactions.some(
+      (item) => isPlannedIncomeReceipt(item, plannedIncome.id) && settles(plannedIncome, item),
+    )
+  ) {
+    throw new Error(
+      `Prihod „${plannedIncome.name}” je u međuvremenu ponovo primljen, pa obrisana uplata nije vraćena.`,
+    );
+  }
+  if (
+    event?.paidTransactionId ||
+    (event && transactions.some((item) => item.plannedEventId === event.id))
+  ) {
+    throw new Error(
+      `Događaj „${event.title}” je u međuvremenu ponovo plaćen, pa obrisano plaćanje nije vraćeno.`,
+    );
+  }
+  const keys = [transaction.occurrenceKey, funding?.occurrenceKey].filter(Boolean);
+  if (transactions.some((item) => keys.includes(item.occurrenceKey))) {
+    throw new Error('Isti termin je u međuvremenu ponovo evidentiran, pa ništa nije vraćeno.');
+  }
+};
+
+const assertRelatedUnchanged = (
+  left: DeletedTransaction['related'],
+  current: DeletedTransaction['related'],
+): void => {
+  const check = (before: unknown, now: unknown, subject: string, gender: 'm' | 'f') => {
+    if (before && !now) {
+      throw new Error(`${subject} više ne postoji, pa transakcija nije vraćena.`);
+    }
+    if (!sameRecord(before, now)) {
+      throw new Error(
+        `${subject} je u međuvremenu ${gender === 'f' ? 'promenjena' : 'promenjen'}, pa transakcija nije vraćena.`,
+      );
+    }
+  };
+  left.accounts.forEach((before, index) => {
+    const now = current.accounts[index];
+    if (now?.archived) {
+      throw new Error(`Račun „${now.name}” je arhiviran, pa transakcija nije vraćena.`);
+    }
+    check(before, now, `Račun „${before?.name}”`, 'm');
+  });
+  check(left.commitment, current.commitment, `Obaveza „${left.commitment?.name}”`, 'f');
+  check(left.plannedIncome, current.plannedIncome, `Prihod „${left.plannedIncome?.name}”`, 'm');
+  check(left.event, current.event, `Događaj „${left.event?.title}”`, 'm');
+  check(left.goal, current.goal, `Cilj „${left.goal?.name}”`, 'm');
+  check(left.debt, current.debt, `Dug prema „${left.debt?.creditor}”`, 'm');
+};
+
+/**
+ * Undo one deletion under the same identities. A synced device has already seen the
+ * tombstones, and an upsert over a tombstone is an ordinary next version of the record.
+ * Nothing is written when anything the transaction depends on has changed since.
+ */
+export async function restoreDeletedTransaction(deleted: DeletedTransaction): Promise<void> {
+  const { transaction, funding, debtPayment, event, goal } = deleted;
+  const restored = funding ? [funding, transaction] : [transaction];
+  await auditedFinanceTransaction(
+    [
+      db.accounts,
+      db.categories,
+      db.transactions,
+      db.commitments,
+      db.plannedIncomes,
+      db.plannedEvents,
+      db.goals,
+      db.debtPayments,
+      db.debts,
+    ],
+    async (audit) => {
+      const transactions = await db.transactions.toArray();
+      if (transactions.some(({ id }) => restored.some((item) => item.id === id))) {
+        throw new Error('Transakcija je već vraćena.');
+      }
+      const current = await readRelatedRecords(transaction, funding, debtPayment);
+      assertNotSettledAgain(deleted, current, transactions);
+
+      let updatedDebt: Debt | undefined;
+      if (debtPayment && current.debt) {
+        const payments = await db.debtPayments.where('debtId').equals(debtPayment.debtId).toArray();
+        const remaining =
+          calculateDebtProgress(current.debt, payments).remaining - debtPayment.amount;
+        if (remaining < 0) {
+          throw new Error(
+            `Dug prema „${current.debt.creditor}” je u međuvremenu otplaćen toliko da obrisana uplata više ne može da se vrati.`,
+          );
+        }
+        updatedDebt = { ...current.debt, status: remaining === 0 ? 'paid' : 'open' };
+      }
+      assertRelatedUnchanged(deleted.related, current);
+
+      if (
+        transaction.categoryId &&
+        (transaction.type === 'income' || transaction.type === 'expense')
+      ) {
+        const category = await requireCategory(transaction.categoryId, transaction.type);
+        if (category.archived) {
+          throw new Error(
+            `Kategorija „${category.name}” je arhivirana, pa transakcija nije vraćena.`,
+          );
+        }
+      }
+      const accounts = await db.accounts.toArray();
+      const before = calculateAccountBalances(accounts, transactions);
+      const after = calculateAccountBalances(accounts, [...transactions, ...restored]);
+      const short = accounts.find(({ id }) => after[id] < 0 && after[id] < before[id]);
+      if (short) {
+        throw new Error(
+          `Na računu „${short.name}” više nema dovoljno novca, pa transakcija nije vraćena.`,
+        );
+      }
+
+      for (const item of restored) {
+        await db.transactions.add(item);
+        await audit.upsert('transaction', null, item);
+      }
+      if (event) {
+        await db.plannedEvents.put(event);
+        await audit.upsert('planned-event', current.event, event);
+      }
+      if (goal) {
+        await db.goals.put(goal);
+        await audit.upsert('goal', current.goal, goal);
+      }
+      if (debtPayment) {
+        await db.debtPayments.add(debtPayment);
+        await audit.upsert('debt-payment', null, debtPayment);
+      }
+      if (updatedDebt) {
+        await db.debts.put(updatedDebt);
+        await audit.upsert('debt', current.debt, updatedDebt);
       }
     },
   );
