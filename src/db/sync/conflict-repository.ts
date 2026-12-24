@@ -1,82 +1,27 @@
-import type { Table } from 'dexie';
-import { z } from 'zod';
-import { SYNC_FINANCIAL_ENTITY_TYPES, type SyncFinancialEntityType } from '@/domain/sync/operation';
+import type { FinanceData } from '@/domain/types';
 import { db, financeTables, type FinanceDatabase } from '../database';
-import { readFinanceDataInTransaction, validateFinanceData } from '../finance-data';
-import { auditedFinanceTransaction, normalizeSyncJsonValue } from './mutation-audit';
+import { readRawFinanceDataInTransaction, validateFinanceData } from '../finance-data';
+import {
+  ConflictChoiceUnavailableError,
+  groupPendingConflicts,
+  planConflictResolution,
+  type ConflictResolutionSelection,
+  type PendingConflictGroup,
+} from './conflict-plan';
+import { findEntity, mergeFinanceChanges } from './finance-entities';
+import { auditedFinanceTransaction } from './mutation-audit';
 import { readLocalSyncSetup } from './repository';
-import type { SyncConflictRecord } from './records';
+import type { SyncConflictRecord, SyncInboxRecord } from './records';
 
-const entityTypeSchema = z.enum(SYNC_FINANCIAL_ENTITY_TYPES);
-const remoteProposalSchema = z.strictObject({
-  value: z.unknown().nullable(),
-  tombstone: z.unknown().nullable(),
-});
+export type { ConflictResolutionSelection } from './conflict-plan';
 
-type EntityValue = { id: string } & Record<string, unknown>;
+const OPERATION_ID = /^[A-Za-z0-9_-]{22}$/u;
+const MAX_RESOLVED_OPERATION_IDS = 20;
 
-const entityTable = (
-  database: FinanceDatabase,
-  entityType: SyncFinancialEntityType,
-): Table<{ id: string }, string> => {
-  const table = (() => {
-    switch (entityType) {
-      case 'account':
-        return database.accounts;
-      case 'transaction':
-        return database.transactions;
-      case 'category':
-        return database.categories;
-      case 'planned-income':
-        return database.plannedIncomes;
-      case 'commitment':
-        return database.commitments;
-      case 'variable-budget':
-        return database.variableBudgets;
-      case 'goal':
-        return database.goals;
-      case 'debt':
-        return database.debts;
-      case 'debt-payment':
-        return database.debtPayments;
-      case 'planned-event':
-        return database.plannedEvents;
-      case 'quick-add-preset':
-        return database.presets;
-      case 'salary-scenario':
-        return database.salaryScenarios;
-      case 'settings':
-        return database.settings;
-    }
-  })();
-  return table as unknown as Table<{ id: string }, string>;
-};
-
-const asEntityValue = (value: unknown, expectedId: string): EntityValue | null => {
-  if (value === null) return null;
-  const normalized = normalizeSyncJsonValue(value);
-  if (
-    normalized === null ||
-    Array.isArray(normalized) ||
-    typeof normalized !== 'object' ||
-    normalized.id !== expectedId
-  ) {
-    throw new Error('Predlog konflikta nema očekivani identitet entiteta.');
-  }
-  return normalized as EntityValue;
-};
-
-const remoteValue = (conflict: SyncConflictRecord): EntityValue | null => {
-  const proposal = remoteProposalSchema.parse(
-    JSON.parse(conflict.remoteCanonicalProposal) as unknown,
-  );
-  if ((proposal.value === null) === (proposal.tombstone === null)) {
-    throw new Error('Udaljeni predlog konflikta nije konzistentan.');
-  }
-  return asEntityValue(proposal.value, conflict.entityId);
-};
-
-export type ConflictResolutionSelection = 'local' | 'remote';
+export interface PendingConflictReview {
+  readonly groups: readonly PendingConflictGroup[];
+  readonly data: FinanceData;
+}
 
 export class SyncConflictRepository {
   constructor(
@@ -91,6 +36,19 @@ export class SyncConflictRepository {
       .sortBy('detectedAt');
   }
 
+  /** The decisions to make and the local data they are compared with. */
+  async review(conflicts: readonly SyncConflictRecord[]): Promise<PendingConflictReview> {
+    return this.database.transaction(
+      'r',
+      [...financeTables(this.database), this.database.syncInbox],
+      async () => ({
+        groups: await this.#group(conflicts),
+        data: await readRawFinanceDataInTransaction(this.database),
+      }),
+    );
+  }
+
+  /** Decides every pending group that depends on this one; see `groupPendingConflicts`. */
   async resolveOperationGroup(
     vaultId: string,
     mutationGroupId: string,
@@ -101,69 +59,96 @@ export class SyncConflictRepository {
       throw new Error('Lokalno sync podešavanje ne pripada konfliktu.');
     }
     await auditedFinanceTransaction(
-      [...financeTables(this.database), this.database.syncConflicts],
+      [
+        ...financeTables(this.database),
+        this.database.syncConflicts,
+        this.database.syncInbox,
+        this.database.syncEntityStates,
+      ],
       async (audit) => {
-        const conflicts = (
-          await this.database.syncConflicts
-            .where('[vaultId+mutationGroupId]')
-            .equals([vaultId, mutationGroupId])
-            .toArray()
-        ).sort((left, right) => (left.mutationGroupIndex ?? 0) - (right.mutationGroupIndex ?? 0));
-        const expectedSize = conflicts[0]?.mutationGroupSize;
-        if (
-          !expectedSize ||
-          conflicts.length !== expectedSize ||
-          conflicts.some(
-            (conflict, index) =>
-              conflict.resolutionState !== 'pending' ||
-              conflict.mutationGroupId !== mutationGroupId ||
-              conflict.mutationGroupIndex !== index ||
-              conflict.mutationGroupSize !== expectedSize ||
-              conflict.entityType === 'snapshot',
-          )
-        ) {
-          throw new Error('Konfliktna mutation grupa nije kompletna ili je već rešena.');
-        }
+        const group = (await this.#group(await this.pending(vaultId))).find(({ conflicts }) =>
+          conflicts.some((conflict) => conflict.mutationGroupId === mutationGroupId),
+        );
+        if (!group) throw new Error('Ova razlika je već rešena.');
+        await this.#assertCompleteGroups(vaultId, group);
 
+        const data = await readRawFinanceDataInTransaction(this.database);
+        validateFinanceData(data);
+        const planned = planConflictResolution(data, group, selection);
+        // Deletions go first: they free the occurrence that a kept payment needs.
+        const changes = [
+          ...planned.filter((change) => change.value === null),
+          ...planned.filter((change) => change.value !== null),
+        ];
+        if (!(await mergeFinanceChanges(this.database, changes))) {
+          throw new ConflictChoiceUnavailableError();
+        }
+        const outbox = await this.database.syncOutbox.where('vaultId').equals(vaultId).toArray();
         const resolvedAt = this.now().toISOString();
-        for (const conflict of conflicts) {
-          const entityType = entityTypeSchema.parse(conflict.entityType);
-          const table = entityTable(this.database, entityType);
-          const current = await table.get(conflict.entityId);
-          let desired: EntityValue | null =
-            selection === 'local' ? (current ? { ...current } : null) : remoteValue(conflict);
-          if (entityType === 'settings' && desired) {
-            const localSettings = await this.database.settings.get('settings');
-            if (!localSettings) throw new Error('Lokalna podešavanja nedostaju.');
-            desired = {
-              ...desired,
-              appearance: localSettings.appearance,
-              installHintDismissed: localSettings.installHintDismissed,
-              ...(localSettings.lastBackupAt ? { lastBackupAt: localSettings.lastBackupAt } : {}),
-            };
-          }
-          if (desired) await table.put(desired);
-          else await table.delete(conflict.entityId);
+        for (const { entityType, entityId, value } of changes) {
+          const conflicts = group.conflicts.filter(
+            (conflict) => conflict.entityType === entityType && conflict.entityId === entityId,
+          );
+          const state = await this.database.syncEntityStates.get(
+            `${vaultId}:${entityType}:${entityId}`,
+          );
+          const answered = [
+            state?.lastOperationId,
+            ...conflicts.map((conflict) => conflict.remoteOperationId).reverse(),
+            ...outbox
+              .filter((record) => record.entityType === entityType && record.entityId === entityId)
+              .map((record) => record.operationId),
+            ...conflicts.map((conflict) => conflict.localOperationId),
+          ].filter((id): id is string => Boolean(id && OPERATION_ID.test(id)));
           const resolutionOperationId = await audit.resolve(
             entityType,
-            conflict.entityId,
-            current,
-            desired,
-            [conflict.localOperationId, conflict.remoteOperationId].filter((operationId) =>
-              /^[A-Za-z0-9_-]{22}$/u.test(operationId),
-            ),
+            entityId,
+            findEntity(data, entityType, entityId),
+            value,
+            [...new Set(answered)].slice(0, MAX_RESOLVED_OPERATION_IDS),
           );
-          await this.database.syncConflicts.put({
-            ...conflict,
-            resolutionState: selection === 'local' ? 'resolved-local' : 'resolved-remote',
-            resolvedAt,
-            resolutionOperationId,
-          });
+          for (const conflict of conflicts) {
+            await this.database.syncConflicts.put({
+              ...conflict,
+              resolutionState: selection === 'local' ? 'resolved-local' : 'resolved-remote',
+              resolvedAt,
+              resolutionOperationId,
+            });
+          }
         }
-        validateFinanceData(await readFinanceDataInTransaction(this.database));
       },
       this.database,
       this.now,
     );
+  }
+
+  async #group(conflicts: readonly SyncConflictRecord[]): Promise<PendingConflictGroup[]> {
+    const inbox = await this.database.syncInbox.bulkGet(
+      conflicts.map((conflict) => conflict.remoteOperationId),
+    );
+    return groupPendingConflicts(
+      conflicts,
+      inbox.filter((record): record is SyncInboxRecord => record !== undefined),
+    );
+  }
+
+  /** Part of a group may already be decided, but no record of it may be missing. */
+  async #assertCompleteGroups(vaultId: string, group: PendingConflictGroup): Promise<void> {
+    for (const mutationGroupId of new Set(
+      group.conflicts.map((conflict) => conflict.mutationGroupId!),
+    )) {
+      const records = (
+        await this.database.syncConflicts
+          .where('[vaultId+mutationGroupId]')
+          .equals([vaultId, mutationGroupId])
+          .toArray()
+      ).sort((left, right) => (left.mutationGroupIndex ?? 0) - (right.mutationGroupIndex ?? 0));
+      if (
+        records.length !== records[0]?.mutationGroupSize ||
+        records.some((record, index) => record.mutationGroupIndex !== index)
+      ) {
+        throw new Error('Podaci o ovoj razlici nisu potpuni. Sinhronizujte pa pokušajte ponovo.');
+      }
+    }
   }
 }

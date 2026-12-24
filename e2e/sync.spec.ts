@@ -470,7 +470,7 @@ const synchronizeUntilConflict = async (page: Page): Promise<void> => {
   const button = page.getByRole('button', { name: 'Sinhronizuj sada' });
   await expect(button).toBeEnabled();
   await button.click();
-  await expect(page.getByText(/Konfliktna radnja/).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Zadrži sa ovog uređaja' }).first()).toBeVisible();
   await expect(button).toBeEnabled();
   expect((await readLocalSyncSecurityView(page)).syncBlockReason).toBeUndefined();
 };
@@ -1349,9 +1349,9 @@ test('Phase 3: two devices merge operations, resolve conflicts, renew, rotate, r
   await desktopContext.setOffline(false);
   await synchronizeUntilConflict(desktop);
   await assertSyncWidths(desktop, 'Ekran za eksplicitnu rezoluciju konflikta');
-  await desktop.getByRole('button', { name: 'Prihvati predlog drugog uređaja' }).click();
-  await desktop.getByRole('button', { name: 'Potvrdi rezoluciju' }).click();
-  await expect(desktop.getByText(/Konfliktna radnja/)).toHaveCount(0);
+  await desktop.getByRole('button', { name: 'Preuzmi sa drugog uređaja' }).click();
+  await desktop.getByRole('button', { name: 'Preuzmi', exact: true }).click();
+  await expect(desktop.getByRole('button', { name: 'Zadrži sa ovog uređaja' })).toHaveCount(0);
   await synchronizeSuccessfully(desktop);
   await synchronizeSuccessfully(phone);
   performanceTimingsMs.conflictDetectionResolutionAndMerge = Math.round(
