@@ -1351,6 +1351,8 @@ test('Phase 3: two devices merge operations, resolve conflicts, renew, rotate, r
   await assertSyncWidths(desktop, 'Ekran za eksplicitnu rezoluciju konflikta');
   await desktop.getByRole('button', { name: 'Preuzmi sa drugog uređaja' }).click();
   await desktop.getByRole('button', { name: 'Preuzmi', exact: true }).click();
+  // The open dialog hides the list behind it, so wait until the decision is saved.
+  await expect(desktop.getByRole('alertdialog')).toHaveCount(0);
   await expect(desktop.getByRole('button', { name: 'Zadrži sa ovog uređaja' })).toHaveCount(0);
   await synchronizeSuccessfully(desktop);
   await synchronizeSuccessfully(phone);
