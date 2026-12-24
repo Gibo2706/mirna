@@ -56,6 +56,7 @@ import {
 import { CLOUD_VAULT_DELETE_CONFIRMATION } from './device-security-service';
 import { SyncApiError } from './api';
 import { canRevalidateSnapshotManifest } from './snapshot-service';
+import { SyncConflictList } from './ui/SyncConflictList';
 import { TurnstileCard } from './ui/TurnstileCard';
 import { LazyDiagnostics } from './ui/SyncDiagnostics';
 import { parsePairingQrPayload } from '@/domain/sync/crypto';
@@ -955,10 +956,6 @@ const ActivePanel = ({
   const [confirmation, setConfirmation] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [conflictResolution, setConflictResolution] = useState<{
-    mutationGroupId: string;
-    selection: 'local' | 'remote';
-  }>();
   const [renewDeviceId, setRenewDeviceId] = useState<string>();
   const [revokeDeviceId, setRevokeDeviceId] = useState<string>();
   const [recoveryCode, setRecoveryCode] = useState('');
@@ -1141,29 +1138,17 @@ const ActivePanel = ({
     }
   };
 
-  const operationConflictGroups = useMemo(() => {
-    const groups = new Map<string, typeof status.pendingConflicts>();
-    for (const conflict of status.pendingConflicts) {
-      if (!conflict.mutationGroupId) continue;
-      groups.set(conflict.mutationGroupId, [
-        ...(groups.get(conflict.mutationGroupId) ?? []),
-        conflict,
-      ]);
-    }
-    return [...groups.entries()];
-  }, [status]);
+  const operationConflicts = useMemo(
+    () => status.pendingConflicts.filter((conflict) => conflict.entityType !== 'snapshot'),
+    [status.pendingConflicts],
+  );
   const snapshotConflicts = status.pendingConflicts.filter(
     (conflict) => conflict.entityType === 'snapshot',
   );
 
-  const resolveConflict = async () => {
-    if (!conflictResolution) return;
-    await services.resolveConflictGroup(
-      setup.vault.vaultId,
-      conflictResolution.mutationGroupId,
-      conflictResolution.selection,
-    );
-    success('Rezolucija je sačuvana kao nova lokalna sync operacija.');
+  const resolveConflict = async (mutationGroupId: string, selection: 'local' | 'remote') => {
+    await services.resolveConflictGroup(setup.vault.vaultId, mutationGroupId, selection);
+    success('Odluka je sačuvana i biće poslata ostalim uređajima.');
     await onChanged();
   };
 
@@ -1371,59 +1356,17 @@ const ActivePanel = ({
           <div>
             <SectionTitle>Postoje promene na oba uređaja</SectionTitle>
             <p className="mt-2 text-sm leading-6 text-muted">
-              Mirna nije izabrala poslednju izmenu automatski. Pregledajte predloge i eksplicitno
-              izaberite ishod; rezolucija će postati nova potpisana operacija.
+              Izaberite šta ostaje. Dok ne odlučite, podaci na ovom uređaju se ne menjaju, a ostale
+              promene se i dalje razmenjuju.
             </p>
           </div>
-          {operationConflictGroups.map(([mutationGroupId, conflicts]) => (
-            <div key={mutationGroupId} className="grid gap-3 rounded-xl bg-surface-2 p-3">
-              <div>
-                <p className="text-sm font-bold">
-                  Konfliktna radnja ({conflicts.length}{' '}
-                  {conflicts.length === 1 ? 'entitet' : 'entiteta'})
-                </p>
-                <ul className="mt-2 grid gap-1 text-xs text-muted">
-                  {conflicts.map((conflict) => (
-                    <li key={conflict.id}>
-                      {conflict.entityType}: {truncateOpaqueId(conflict.entityId)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <details className="rounded-xl border bg-surface p-3 text-xs">
-                <summary className="min-h-8 cursor-pointer font-bold">Pregled predloga</summary>
-                <div className="mt-3 grid gap-3">
-                  {conflicts.map((conflict) => (
-                    <div key={conflict.id} className="min-w-0">
-                      <p className="font-bold">{conflict.entityType}</p>
-                      <p className="mt-2 text-muted">Lokalni predlog</p>
-                      <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background p-2">
-                        {conflict.localCanonicalProposal}
-                      </pre>
-                      <p className="mt-2 text-muted">Predlog drugog uređaja</p>
-                      <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background p-2">
-                        {conflict.remoteCanonicalProposal}
-                      </pre>
-                    </div>
-                  ))}
-                </div>
-              </details>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <Button
-                  variant="secondary"
-                  onClick={() => setConflictResolution({ mutationGroupId, selection: 'local' })}
-                >
-                  Zadrži trenutno lokalno
-                </Button>
-                <Button
-                  variant="secondary"
-                  onClick={() => setConflictResolution({ mutationGroupId, selection: 'remote' })}
-                >
-                  Prihvati predlog drugog uređaja
-                </Button>
-              </div>
-            </div>
-          ))}
+          {operationConflicts.length > 0 ? (
+            <SyncConflictList
+              conflicts={operationConflicts}
+              deviceLabel={(deviceId) => aliasesByDeviceId.get(deviceId)?.label}
+              onResolve={resolveConflict}
+            />
+          ) : null}
           {snapshotConflicts.length > 0 ? (
             <div className="rounded-xl bg-warning-soft p-3 text-sm leading-6 text-warning">
               <p className="font-bold">Snapshot konflikt ostaje blokiran.</p>
@@ -1611,22 +1554,6 @@ const ActivePanel = ({
           </div>
         </Card>
       ) : null}
-
-      <ConfirmDialog
-        open={Boolean(conflictResolution)}
-        onOpenChange={(open) => {
-          if (!open) setConflictResolution(undefined);
-        }}
-        title="Potvrdite rezoluciju konflikta"
-        description={
-          conflictResolution?.selection === 'remote'
-            ? 'Trenutne lokalne vrednosti iz ove konfliktne radnje biće zamenjene pregledanim predlogom drugog uređaja. Radnja je atomska.'
-            : 'Trenutne lokalne vrednosti biće zadržane i poslate kao nova potpisana rezolucija.'
-        }
-        confirmLabel="Potvrdi rezoluciju"
-        danger={conflictResolution?.selection === 'remote'}
-        onConfirm={resolveConflict}
-      />
 
       <ConfirmDialog
         open={Boolean(renewDeviceId)}
