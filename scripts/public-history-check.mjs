@@ -2,6 +2,7 @@ import { execFileSyncAllowingSandboxStatusZero } from './exec-file.mjs';
 import {
   findContentViolations,
   findPathViolation,
+  isPersonalEmail,
   isTextCandidate,
 } from './public-safety-rules.mjs';
 
@@ -48,6 +49,22 @@ for (const commit of commits) {
       errors.push(`${shortCommit}:${file}: ${violation}`);
     }
   }
+}
+
+// Older commits cannot be changed without rewriting history, so only warn about new ones.
+let personalCommits = [];
+try {
+  personalCommits = git(['log', '--format=%h %ae %ce', 'origin/main..HEAD'], { stdio: 'pipe' })
+    .split('\n')
+    .filter((line) => line.split(' ').slice(1).some(isPersonalEmail))
+    .map((line) => line.split(' ')[0]);
+} catch {
+  // A shallow or detached copy may not have origin/main to compare with.
+}
+if (personalCommits.length) {
+  process.stdout.write(
+    `::warning::${personalCommits.length} new commit(s) publish a personal email address: ${personalCommits.join(', ')}. Use the GitHub no-reply address for git user.email.\n`,
+  );
 }
 
 if (errors.length) {
