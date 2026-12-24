@@ -12,7 +12,7 @@ import type { FinanceData, LedgerTransaction, PlannedEvent } from '@/domain/type
 import {
   entityKey,
   findEntity,
-  isValidFinanceData,
+  canMergeFinanceChanges,
   keepDeviceSettings,
   lastChangePerEntity,
   withFinanceChanges,
@@ -20,6 +20,7 @@ import {
   type FinanceEntityChange,
 } from './finance-entities';
 import type { SyncConflictRecord, SyncInboxRecord } from './records';
+import { isCommitmentSettlement, settleTheSame, withoutObligation } from './settlements';
 
 const entityTypeSchema = z.enum(SYNC_FINANCIAL_ENTITY_TYPES);
 const remoteProposalSchema = z.strictObject({
@@ -79,20 +80,25 @@ const existsLocally = (conflict: SyncConflictRecord): boolean =>
   (JSON.parse(conflict.localCanonicalProposal) as { id?: unknown } | null)?.id ===
   conflict.entityId;
 
-/** Mutation groups of one device that only make sense as a single decision. */
+/** Mutation groups that only make sense as a single decision. */
 export interface PendingConflictGroup {
   readonly id: string;
+  /** The device that made the newest of these changes. */
   readonly deviceId?: string;
   /** Oldest remote operation first. */
   readonly conflicts: readonly SyncConflictRecord[];
 }
 
-type ConflictOrigin = Pick<SyncInboxRecord, 'operationId' | 'deviceId' | 'deviceSequence'>;
+type ConflictOrigin = Pick<
+  SyncInboxRecord,
+  'operationId' | 'deviceId' | 'deviceSequence' | 'serverCursor'
+>;
 
 /**
  * Joins mutation groups from one device when they change the same entity, or when
  * one refers to an entity that so far exists only in the other. Deciding them one
  * by one would answer an older remote state than the one that device already has.
+ * A decision made elsewhere joins the changes it answers, whoever made them.
  */
 export const groupPendingConflicts = (
   conflicts: readonly SyncConflictRecord[],
@@ -102,43 +108,46 @@ export const groupPendingConflicts = (
   const described = conflicts
     .filter((conflict) => conflict.mutationGroupId && conflict.entityType !== 'snapshot')
     .map((conflict) => {
-      const origin =
-        readCausalMetadata(conflict).remoteOrigin ?? inboxById.get(conflict.remoteOperationId);
-      return { conflict, deviceId: origin?.deviceId, sequence: origin?.deviceSequence ?? 0 };
+      const metadata = readCausalMetadata(conflict);
+      const received = inboxById.get(conflict.remoteOperationId);
+      const origin = metadata.remoteOrigin ?? received;
+      return {
+        conflict,
+        deviceId: origin?.deviceId,
+        sequence: origin?.deviceSequence ?? 0,
+        cursor: received?.serverCursor ?? 0,
+        answers: metadata.remoteResolves ?? [],
+      };
     })
     .sort(
       (left, right) =>
+        left.cursor - right.cursor ||
         left.conflict.detectedAt.localeCompare(right.conflict.detectedAt) ||
         left.sequence - right.sequence ||
         (left.conflict.mutationGroupIndex ?? 0) - (right.conflict.mutationGroupIndex ?? 0),
     );
-  let groups: Array<{ deviceId?: string; items: typeof described }> = [];
+  type Item = (typeof described)[number];
+  const belongTogether = (left: Item, right: Item): boolean =>
+    left.conflict.mutationGroupId === right.conflict.mutationGroupId ||
+    right.answers.includes(left.conflict.remoteOperationId) ||
+    (left.deviceId !== undefined &&
+      left.deviceId === right.deviceId &&
+      ((left.conflict.entityType === right.conflict.entityType &&
+        left.conflict.entityId === right.conflict.entityId) ||
+        (!existsLocally(left.conflict) &&
+          right.conflict.remoteCanonicalProposal.includes(left.conflict.entityId))));
+  let groups: Item[][] = [];
   for (const item of described) {
-    const linked = groups.filter(
-      (group) =>
-        group.items.some(
-          ({ conflict }) => conflict.mutationGroupId === item.conflict.mutationGroupId,
-        ) ||
-        (group.deviceId !== undefined &&
-          group.deviceId === item.deviceId &&
-          group.items.some(
-            ({ conflict }) =>
-              (conflict.entityType === item.conflict.entityType &&
-                conflict.entityId === item.conflict.entityId) ||
-              (!existsLocally(conflict) &&
-                item.conflict.remoteCanonicalProposal.includes(conflict.entityId)),
-          )),
-    );
-    groups = [
-      ...groups.filter((group) => !linked.includes(group)),
-      { deviceId: item.deviceId, items: [...linked.flatMap((group) => group.items), item] },
-    ];
+    const linked = groups.filter((group) => group.some((other) => belongTogether(other, item)));
+    groups = [...groups.filter((group) => !linked.includes(group)), [...linked.flat(), item]];
   }
-  return groups.map(({ deviceId, items }) => {
-    const ordered = items
-      .sort((left, right) => left.sequence - right.sequence)
-      .map(({ conflict }) => conflict);
-    return { id: ordered[0].mutationGroupId!, deviceId, conflicts: ordered };
+  return groups.map((group) => {
+    const ordered = described.filter((item) => group.includes(item));
+    return {
+      id: ordered[0].conflict.mutationGroupId!,
+      deviceId: ordered.at(-1)!.deviceId,
+      conflicts: ordered.map(({ conflict }) => conflict),
+    };
   });
 };
 
@@ -160,7 +169,7 @@ const fundingOf = (payment: LedgerTransaction, data: FinanceData): LedgerTransac
   );
 };
 
-/** Local settlements of the occurrences and events that the remote group also settles. */
+/** Local settlements of the periods and events that the remote group also settles. */
 export const rivalSettlements = (
   data: FinanceData,
   remote: readonly FinanceEntityChange[],
@@ -169,18 +178,57 @@ export const rivalSettlements = (
     entityType === 'transaction' && value ? [value as unknown as LedgerTransaction] : [],
   );
   const decided = new Set(remote.map((change) => entityKey(change.entityType, change.entityId)));
+  const merged = withFinanceChanges(data, remote);
   const rivals = data.transactions.filter((local) =>
     incoming.some(
-      (candidate) =>
-        candidate.id !== local.id &&
-        ((candidate.occurrenceKey && candidate.occurrenceKey === local.occurrenceKey) ||
-          (candidate.plannedEventId && candidate.plannedEventId === local.plannedEventId)),
+      (candidate) => candidate.id !== local.id && settleTheSame(local, candidate, merged),
     ),
   );
   return [...new Set(rivals.flatMap((rival) => [rival, ...fundingOf(rival, data)]))].filter(
     (rival) => !decided.has(entityKey('transaction', rival.id)),
   );
 };
+
+/**
+ * A payment that loses to another one. If the expense existed before it was linked to the
+ * obligation, or that is not known, the money was spent and only the link goes away.
+ */
+export const losesOnlyItsLink = (
+  rival: LedgerTransaction,
+  data: FinanceData,
+  created: ReadonlySet<string>,
+): boolean =>
+  isCommitmentSettlement(rival) && !created.has(rival.id) && fundingOf(rival, data).length === 0;
+
+/**
+ * Expenses another device linked to an obligation settled here. Keeping the local payment
+ * must not erase them, although this device has never stored them as ordinary expenses.
+ */
+const remoteExpensesToKeep = (
+  data: FinanceData,
+  group: PendingConflictGroup,
+  created: ReadonlySet<string>,
+): LedgerTransaction[] =>
+  remoteChanges(group).flatMap(({ entityType, entityId, value }) => {
+    if (entityType !== 'transaction' || !isCommitmentSettlement(value)) return [];
+    if (findEntity(data, entityType, entityId)) return [];
+    const first = group.conflicts.find(
+      (conflict) => conflict.entityType === entityType && conflict.entityId === entityId,
+    )!;
+    const { remoteOrigin, remotePrecondition } = readCausalMetadata(first);
+    const met = remoteOrigin?.precondition ?? remotePrecondition;
+    // Deleted here while it was changed there: keeping this device's choice deletes it.
+    if (met && met.entityVersion > 0 && !met.tombstone) return [];
+    const paidIntoBeing =
+      met?.entityVersion === 0 && isCommitmentSettlement(readRemoteProposal(first).value);
+    const payment = value as unknown as LedgerTransaction;
+    const funded = remoteChanges(group).some(
+      (change) =>
+        (change.value as { occurrenceKey?: string } | null)?.occurrenceKey ===
+        commitmentFundingKey(payment.occurrenceKey!),
+    );
+    return paidIntoBeing || funded || created.has(entityId) ? [] : [withoutObligation(payment)];
+  });
 
 /** Everything linked to a settlement; the other device may have rejected all of it. */
 const linkedSettlementRecords = (
@@ -246,11 +294,13 @@ export type ConflictResolutionSelection = 'local' | 'remote';
 /**
  * The complete final value of every record the decision covers. The caller sends all
  * of them in one signed group, so the other device reaches the same result or none.
+ * `created` names the transactions known to have come into being as a payment.
  */
 export const planConflictResolution = (
   data: FinanceData,
   group: PendingConflictGroup,
   selection: ConflictResolutionSelection,
+  created: ReadonlySet<string>,
 ): FinanceEntityChange[] => {
   const remote = remoteChanges(group).map((change) => keepDeviceSettings(change, data.settings[0]));
   if (selection === 'local') {
@@ -260,18 +310,29 @@ export const planConflictResolution = (
       value: findEntity(data, entityType, entityId) ?? null,
     }));
     const decided = new Set(kept.map((change) => entityKey(change.entityType, change.entityId)));
-    return [
+    const local = [
       ...kept,
       ...linkedSettlementRecords(data, remote).filter(
         (change) => !decided.has(entityKey(change.entityType, change.entityId)),
       ),
     ];
+    const withExpenses = lastChangePerEntity([
+      ...local,
+      ...remoteExpensesToKeep(data, group, created).map((value) => ({
+        entityType: 'transaction' as const,
+        entityId: value.id,
+        value: value as unknown as EntityValue,
+      })),
+    ]);
+    return canMergeFinanceChanges(data, withExpenses) ? withExpenses : local;
   }
 
-  const withdrawn = rivalSettlements(data, remote).map(({ id }) => ({
+  const withdrawn = rivalSettlements(data, remote).map((rival) => ({
     entityType: 'transaction' as const,
-    entityId: id,
-    value: null,
+    entityId: rival.id,
+    value: losesOnlyItsLink(rival, data, created)
+      ? (withoutObligation(rival) as unknown as EntityValue)
+      : null,
   }));
   const changes: FinanceEntityChange[] = [...remote, ...withdrawn];
   const merged = withFinanceChanges(data, changes);
@@ -289,7 +350,7 @@ export const planConflictResolution = (
       changes.push({ entityType: 'goal', entityId: goal.id, value: reopened });
     }
   }
-  if (!isValidFinanceData(withFinanceChanges(data, changes))) {
+  if (!canMergeFinanceChanges(data, changes)) {
     throw new ConflictChoiceUnavailableError();
   }
   return lastChangePerEntity(changes);

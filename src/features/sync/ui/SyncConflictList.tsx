@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { SyncConflictRepository, type PendingConflictReview } from '@/db/sync/conflict-repository';
+import {
+  ConflictChangedError,
+  conflictFingerprint,
+  SyncConflictRepository,
+  type PendingConflictReview,
+} from '@/db/sync/conflict-repository';
 import type { ConflictResolutionSelection } from '@/db/sync/conflict-plan';
 import type { SyncConflictRecord } from '@/db/sync/records';
 import { Button } from '@/components/ui/Button';
@@ -52,7 +57,12 @@ export const SyncConflictList = ({
 }: {
   conflicts: readonly SyncConflictRecord[];
   deviceLabel: (deviceId: string) => string | undefined;
-  onResolve: (mutationGroupId: string, selection: ConflictResolutionSelection) => Promise<void>;
+  /** `shown` identifies the exact records the person saw; see `conflictFingerprint`. */
+  onResolve: (
+    mutationGroupId: string,
+    selection: ConflictResolutionSelection,
+    shown: string,
+  ) => Promise<void>;
 }) => {
   const [review, setReview] = useState<PendingConflictReview>();
   const [failed, setFailed] = useState(false);
@@ -60,6 +70,7 @@ export const SyncConflictList = ({
     id: string;
     selection: ConflictResolutionSelection;
     summary: ConflictSummary;
+    shown: string;
   }>();
 
   useEffect(() => {
@@ -83,7 +94,8 @@ export const SyncConflictList = ({
     try {
       return review?.groups.map((group) => ({
         group,
-        summary: summarizeConflict(review.data, group),
+        summary: summarizeConflict(review, group),
+        shown: conflictFingerprint(review, group),
       }));
     } catch {
       return null;
@@ -92,18 +104,16 @@ export const SyncConflictList = ({
 
   const confirm = async () => {
     if (!choice) return;
-    // Background sync may have changed the difference since it was shown.
+    // Background sync may have changed the records since they were shown. The same check
+    // runs again with the write itself; this one also refreshes what the person sees.
     const repository = new SyncConflictRepository();
     const latest = await repository.review(await repository.pending(conflicts[0].vaultId));
     const group = latest.groups.find((item) => item.id === choice.id);
-    if (
-      !group ||
-      JSON.stringify(summarizeConflict(latest.data, group)) !== JSON.stringify(choice.summary)
-    ) {
+    if (!group || conflictFingerprint(latest, group) !== choice.shown) {
       setReview(latest);
-      throw new Error('Razlika se u međuvremenu promenila. Zatvorite i pregledajte je ponovo.');
+      throw new ConflictChangedError();
     }
-    await onResolve(choice.id, choice.selection);
+    await onResolve(choice.id, choice.selection, choice.shown);
   };
 
   if (failed || items === null) {
@@ -116,7 +126,7 @@ export const SyncConflictList = ({
   return (
     <>
       <ul className="divide-y">
-        {items.map(({ group, summary }) => {
+        {items.map(({ group, summary, shown }) => {
           const device = group.deviceId ? deviceLabel(group.deviceId) : undefined;
           return (
             <li key={group.id} className="grid gap-3 py-4 first:pt-0 last:pb-0">
@@ -136,14 +146,14 @@ export const SyncConflictList = ({
               <div className="grid gap-2 sm:grid-cols-2">
                 <Button
                   variant="secondary"
-                  onClick={() => setChoice({ id: group.id, selection: 'local', summary })}
+                  onClick={() => setChoice({ id: group.id, selection: 'local', summary, shown })}
                 >
                   Zadrži sa ovog uređaja
                 </Button>
                 {summary.remoteAvailable ? (
                   <Button
                     variant="secondary"
-                    onClick={() => setChoice({ id: group.id, selection: 'remote', summary })}
+                    onClick={() => setChoice({ id: group.id, selection: 'remote', summary, shown })}
                   >
                     Preuzmi sa drugog uređaja
                   </Button>

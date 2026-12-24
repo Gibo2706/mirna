@@ -8,7 +8,8 @@ import {
   type ConflictResolutionSelection,
   type PendingConflictGroup,
 } from './conflict-plan';
-import { findEntity, mergeFinanceChanges } from './finance-entities';
+import { findEntity, mergeFinanceChanges, type FinanceEntityChange } from './finance-entities';
+import { createdSettlementIds } from './settlements';
 import { auditedFinanceTransaction } from './mutation-audit';
 import { readLocalSyncSetup } from './repository';
 import type { SyncConflictRecord, SyncInboxRecord } from './records';
@@ -21,6 +22,38 @@ const MAX_RESOLVED_OPERATION_IDS = 20;
 export interface PendingConflictReview {
   readonly groups: readonly PendingConflictGroup[];
   readonly data: FinanceData;
+  /** Transactions known to have come into being as a payment of an obligation. */
+  readonly created: ReadonlySet<string>;
+}
+
+/** Everything one decision reads and writes, so an answer applies only to what was shown. */
+export const conflictFingerprint = (
+  { data, created }: Pick<PendingConflictReview, 'data' | 'created'>,
+  group: PendingConflictGroup,
+): string => {
+  const plan = (selection: ConflictResolutionSelection): FinanceEntityChange[] | null => {
+    try {
+      return planConflictResolution(data, group, selection, created);
+    } catch (error) {
+      if (error instanceof ConflictChoiceUnavailableError) return null;
+      throw error;
+    }
+  };
+  const choices = [plan('local'), plan('remote')];
+  return JSON.stringify([
+    group.conflicts.map(({ id, remoteCanonicalProposal }) => [id, remoteCanonicalProposal]),
+    choices,
+    choices
+      .flatMap((changes) => changes ?? [])
+      .map(({ entityType, entityId }) => findEntity(data, entityType, entityId) ?? null),
+  ]);
+};
+
+export class ConflictChangedError extends Error {
+  constructor() {
+    super('Razlika se u međuvremenu promenila. Zatvorite i pregledajte je ponovo.');
+    this.name = 'ConflictChangedError';
+  }
 }
 
 export class SyncConflictRepository {
@@ -40,19 +73,40 @@ export class SyncConflictRepository {
   async review(conflicts: readonly SyncConflictRecord[]): Promise<PendingConflictReview> {
     return this.database.transaction(
       'r',
-      [...financeTables(this.database), this.database.syncInbox],
-      async () => ({
-        groups: await this.#group(conflicts),
-        data: await readRawFinanceDataInTransaction(this.database),
-      }),
+      [
+        ...financeTables(this.database),
+        this.database.syncInbox,
+        this.database.syncEntityStates,
+        this.database.syncOutbox,
+      ],
+      async () => {
+        const data = await readRawFinanceDataInTransaction(this.database);
+        return {
+          groups: await this.#group(conflicts),
+          data,
+          created: await this.#createdSettlements(data),
+        };
+      },
     );
   }
 
-  /** Decides every pending group that depends on this one; see `groupPendingConflicts`. */
+  async #createdSettlements(data: FinanceData): Promise<Set<string>> {
+    return createdSettlementIds(
+      await this.database.syncEntityStates.toArray(),
+      await this.database.syncOutbox.toArray(),
+      data,
+    );
+  }
+
+  /**
+   * Decides every pending group that depends on this one; see `groupPendingConflicts`.
+   * With `shown`, nothing happens unless the decision still covers exactly those records.
+   */
   async resolveOperationGroup(
     vaultId: string,
     mutationGroupId: string,
     selection: ConflictResolutionSelection,
+    shown?: string,
   ): Promise<void> {
     const setup = await readLocalSyncSetup(this.database);
     if (!setup || setup.vault.vaultId !== vaultId) {
@@ -74,7 +128,11 @@ export class SyncConflictRepository {
 
         const data = await readRawFinanceDataInTransaction(this.database);
         validateFinanceData(data);
-        const planned = planConflictResolution(data, group, selection);
+        const created = await this.#createdSettlements(data);
+        if (shown !== undefined && conflictFingerprint({ data, created }, group) !== shown) {
+          throw new ConflictChangedError();
+        }
+        const planned = planConflictResolution(data, group, selection, created);
         // Deletions go first: they free the occurrence that a kept payment needs.
         const changes = [
           ...planned.filter((change) => change.value === null),

@@ -1146,8 +1146,12 @@ const ActivePanel = ({
     (conflict) => conflict.entityType === 'snapshot',
   );
 
-  const resolveConflict = async (mutationGroupId: string, selection: 'local' | 'remote') => {
-    await services.resolveConflictGroup(setup.vault.vaultId, mutationGroupId, selection);
+  const resolveConflict = async (
+    mutationGroupId: string,
+    selection: 'local' | 'remote',
+    shown: string,
+  ) => {
+    await services.resolveConflictGroup(setup.vault.vaultId, mutationGroupId, selection, shown);
     success('Odluka je sačuvana i biće poslata ostalim uređajima.');
     await onChanged();
   };
