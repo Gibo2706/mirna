@@ -27,7 +27,7 @@ const PaymentForm = ({
   const [amount, setAmount] = useState(occurrence.amount);
   const [date, setDate] = useState(todayIso());
   const [chosenAccountId, setAccountId] = useState(occurrence.accountId);
-  const [funding, setFunding] = useState(false);
+  const [fundingWanted, setFunding] = useState(false);
   const [chosenFundingId, setFundingAccountId] = useState('');
   const [notes, setNotes] = useState('');
   const [search, setSearch] = useState('');
@@ -50,6 +50,8 @@ const PaymentForm = ({
   const selected = candidates.find((t) => t.id === transactionId);
   const mismatch = Boolean(selected && selected.amount !== occurrence.amount);
   const protectedAccounts = snapshot.accounts.filter((a) => a.protected && !a.archived);
+  // The last savings account may be archived while the sheet is open.
+  const funding = fundingWanted && protectedAccounts.length > 0;
   const paymentAccounts = snapshot.accounts.filter(
     (a) => !a.archived && (!funding || !a.protected),
   );
@@ -189,6 +191,10 @@ const PaymentForm = ({
                 />
                 Koristi štednju
               </label>
+            ) : fundingWanted ? (
+              <p role="status" className="text-sm text-muted">
+                Štednja više nije dostupna. Ceo iznos ide sa računa plaćanja.
+              </p>
             ) : null}
             {funding ? (
               <>

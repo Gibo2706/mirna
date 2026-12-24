@@ -58,6 +58,8 @@ const CHANGED = 'Transakcija je u međuvremenu promenjena. Pregledajte je ponovo
 interface OpenTransaction {
   id: string;
   edits: Partial<LedgerTransaction>;
+  /** What each edited field held when the person first changed it. */
+  originals?: Partial<LedgerTransaction>;
   /** A field holds text that is not a value yet, such as "12,50" for an amount. */
   incomplete?: boolean;
 }
@@ -67,6 +69,27 @@ interface Reviewed {
   record: LedgerTransaction;
   description: string;
 }
+
+const fieldLabels: Partial<Record<keyof LedgerTransaction, string>> = {
+  type: 'tip',
+  amount: 'iznos',
+  accountId: 'račun',
+  toAccountId: 'odredišni račun',
+  categoryId: 'kategorija',
+  description: 'opis',
+  date: 'datum',
+  notes: 'beleška',
+};
+
+/** Edited fields that another device or tab changed to something else meanwhile. */
+const findOverwritten = (
+  { edits, originals }: OpenTransaction,
+  saved: LedgerTransaction,
+): (keyof LedgerTransaction)[] =>
+  (Object.keys(originals ?? {}) as (keyof LedgerTransaction)[]).filter(
+    (key) =>
+      (saved[key] ?? '') !== (originals![key] ?? '') && (saved[key] ?? '') !== (edits[key] ?? ''),
+  );
 
 const sameRecord = (left: LedgerTransaction, right: LedgerTransaction | undefined): boolean =>
   right !== undefined &&
@@ -179,7 +202,19 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
   const canEdit = Boolean(saved && isStandalone(saved));
   const editing = saved && canEdit ? { ...saved, ...opened?.edits } : saved;
   const edit = (edits: Partial<LedgerTransaction>) =>
-    setOpened((current) => current && { ...current, edits: { ...current.edits, ...edits } });
+    setOpened(
+      (current) =>
+        current && {
+          ...current,
+          edits: { ...current.edits, ...edits },
+          originals: {
+            ...Object.fromEntries(
+              (Object.keys(edits) as (keyof LedgerTransaction)[]).map((key) => [key, saved?.[key]]),
+            ),
+            ...current.originals,
+          },
+        },
+    );
   const unsaved = Boolean(
     saved &&
     editing &&
@@ -484,7 +519,26 @@ export const TransactionsManager = ({ snapshot }: { snapshot: FinanceSnapshot })
             }}
             onSubmit={(event) => {
               event.preventDefault();
-              if (!canEdit || !saved) return;
+              if (!canEdit || !saved || !opened) return;
+              const overwritten = findOverwritten(opened, saved);
+              if (overwritten.length) {
+                const values = overwritten.map((key) => {
+                  const text = key === 'notes' || key === 'description' ? saved[key] : undefined;
+                  return text ? `${fieldLabels[key]} („${text}”)` : fieldLabels[key];
+                });
+                setError(
+                  `Na drugom mestu je u međuvremenu promenjeno: ${values.join(', ')}. Ako ponovo sačuvate, ostaje ono što ste ovde uneli.`,
+                );
+                // The next attempt is a decision made with the other value in view.
+                setOpened({
+                  ...opened,
+                  originals: {
+                    ...opened.originals,
+                    ...Object.fromEntries(overwritten.map((key) => [key, saved[key]])),
+                  },
+                });
+                return;
+              }
               setError('');
               if (impacts.length) {
                 setConfirmingSave({ record: saved, edited: editing, description: savingsNotice });

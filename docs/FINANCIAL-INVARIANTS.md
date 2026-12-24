@@ -25,7 +25,8 @@ These rules are authoritative across UI, database commands, imports and tests.
   payments, active planned income or an unpaid event uses it. History alone does
   not block archiving. Nothing active may start or resume on an archived account,
   and removing a payment may not reopen a finished plan there. Money is received or
-  paid only on active accounts.
+  paid only on active accounts. The forecast still counts planned income of an
+  archived account, because the money arrives and receiving it needs an active one.
 - Monthly overrides preserve historical plans. An explicit zero skips that
   month's budget. An empty override restores the default.
 - Receiving an income occurrence closes it at the recorded amount. Only
