@@ -85,6 +85,7 @@ export interface SyncUiServices {
     vaultId: string,
     mutationGroupId: string,
     selection: ConflictResolutionSelection,
+    shown?: string,
   ) => Promise<void>;
   readonly synchronize: (
     allowInitialUpload?: boolean,
@@ -267,8 +268,8 @@ export const createDefaultSyncUiServices = (): SyncUiServices => {
       api.clearSession();
       await disableSyncOnThisDevice();
     },
-    resolveConflictGroup: (vaultId, mutationGroupId, selection) =>
-      conflictRepository.resolveOperationGroup(vaultId, mutationGroupId, selection),
+    resolveConflictGroup: (vaultId, mutationGroupId, selection, shown) =>
+      conflictRepository.resolveOperationGroup(vaultId, mutationGroupId, selection, shown),
     createEnableLifecycle: () => new EnableSyncLifecycle(dependencies),
     createNewDevicePairingLifecycle: () => new NewDevicePairingLifecycle(dependencies),
     createExistingDevicePairingLifecycle: () => new ExistingDevicePairingLifecycle(dependencies),

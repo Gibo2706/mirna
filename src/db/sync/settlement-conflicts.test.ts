@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { calculateAccountBalances } from '@/domain/calculations';
+import { getCommitmentOccurrences } from '@/domain/recurrence';
 import { createSyncFinanceData } from '@/domain/sync/snapshot';
 import type { Debt, FinanceData, PlannedEvent, PlannedIncome, SavingsGoal } from '@/domain/types';
 import { createBackupEnvelope, parseBackup } from '@/features/export/backup';
@@ -10,6 +11,7 @@ import {
   incomeCategory,
   monthlyCommitment,
   savings,
+  tx,
 } from '@/tests/factories';
 import {
   closeTestDevices,
@@ -18,6 +20,7 @@ import {
   type TestDevice,
 } from '@/tests/twoDeviceSync';
 import type { FinanceDatabase } from '../database';
+import { conflictFingerprint } from './conflict-repository';
 
 const active = vi.hoisted((): { database?: unknown } => ({}));
 
@@ -471,6 +474,333 @@ describe('two devices settle the same obligation while offline', () => {
   });
 });
 
+const manual = (id: string, amount: number) =>
+  tx({ id, type: 'expense', amount, categoryId: expenseCategory.id, description: id });
+
+const withExpenses = (): FinanceData => ({
+  ...baseData(),
+  transactions: [manual('x', 3_730), manual('y', 3_900)],
+});
+
+const link = (id: string) => (device: TestDevice) =>
+  on(device, () =>
+    commands.linkTransactionToCommitment({
+      occurrenceKey: KEY,
+      transactionId: id,
+      confirmAmountMismatch: true,
+    }),
+  );
+
+const moveDueDayAndPay = async (device: TestDevice) => {
+  await on(device, () => commands.saveCommitment({ ...monthlyCommitment, dueDay: 20 }));
+  await on(device, () =>
+    commands.markCommitmentPaid({
+      occurrenceKey: `${monthlyCommitment.id}:2026-07-20`,
+      name: monthlyCommitment.name,
+      amount: monthlyCommitment.amount,
+      date: '2026-07-20',
+      accountId: monthlyCommitment.accountId,
+      categoryId: monthlyCommitment.categoryId,
+      actualAmount: 3_800,
+    }),
+  );
+};
+
+const sequence = async (...devices: TestDevice[]) => {
+  for (const device of devices) await device.sync();
+};
+
+/** Pays July on whatever day the plan names now. */
+const payDue = async (device: TestDevice, amount: number) => {
+  const plan = await device.database.commitments.get(monthlyCommitment.id);
+  if (!plan) return;
+  const [due] = getCommitmentOccurrences(plan, '2026-07');
+  await on(device, () =>
+    commands.markCommitmentPaid({ ...due, occurrenceKey: due.key, actualAmount: amount }),
+  );
+};
+
+/** Like `bothSettle`, for work of which a part applies on the other device at once. */
+const settleApart = async (
+  data: FinanceData,
+  actions: Parameters<typeof bothSettle>[1],
+  first: 0 | 1,
+) => {
+  const { devices } = await createPairedDevices(data);
+  await actions[0](devices[0]);
+  await actions[1](devices[1]);
+  await sequence(devices[first], devices[1 - first], devices[first]);
+  for (const device of devices) expect((await pending(device)).length).toBeGreaterThan(0);
+  return { devices };
+};
+
+describe('one period settled under different occurrence keys', () => {
+  afterEach(closeTestDevices);
+
+  for (const first of [0, 1] as const) {
+    for (const decider of [0, 1] as const) {
+      for (const choice of ['local', 'remote'] as const) {
+        it(`due day moved: ${'AB'[first]} syncs first, ${'AB'[decider]} takes ${choice}`, async () => {
+          const { devices } = await settleApart(
+            baseData(),
+            [(a) => payBill(a, { amount: 3_730, fromSavings: true }), moveDueDayAndPay],
+            first,
+          );
+          await resolve(devices[decider], choice);
+          const result = await expectConverged(devices[decider], devices[1 - decider]);
+          const winner = choice === 'local' ? decider : 1 - decider;
+          expect(result.transactions.filter((item) => item.source === 'commitment')).toMatchObject([
+            { amount: [3_730, 3_800][winner] },
+          ]);
+          expect(result.transactions).toHaveLength(winner === 0 ? 2 : 1);
+          expect(result.commitments[0].dueDay).toBe(20);
+        });
+      }
+    }
+  }
+
+  it('asks about a yearly income received under two dates of the same year', async () => {
+    const yearly: PlannedIncome = { ...income, id: 'bonus', frequency: 'yearly' };
+    const receive = (device: TestDevice, day: string, amount: number) =>
+      on(device, () =>
+        commands.markPlannedIncomeReceived({
+          plannedIncomeId: yearly.id,
+          occurrenceKey: `income:${yearly.id}:2026-07-${day}`,
+          month: '2026-07',
+          receivedDate: `2026-07-${day}`,
+          amount,
+        }),
+      );
+    const { devices } = await settleApart(
+      { ...baseData(), plannedIncomes: [{ ...yearly, isPrimarySalary: false }] },
+      [
+        (a) => receive(a, '10', 50_000),
+        async (b) => {
+          await on(b, () =>
+            commands.savePlannedIncome({ ...yearly, isPrimarySalary: false, expectedDay: 15 }),
+          );
+          await receive(b, '15', 51_000);
+        },
+      ],
+      0,
+    );
+    await resolve(devices[0], 'remote');
+    const result = await expectConverged(...devices);
+    expect(result.transactions).toMatchObject([{ amount: 51_000 }]);
+  });
+
+  it('asks when one device undoes a deletion and the other has paid again', async () => {
+    const { devices } = await createPairedDevices(baseData());
+    const [a, b] = devices;
+    const id = await payBill(a, { amount: 3_730 });
+    await sequence(a, b);
+    const deleted = await on(a, () => commands.deleteTransaction(id));
+    await sequence(a, b);
+    await on(a, () => commands.restoreDeletedTransaction(deleted!));
+    await moveDueDayAndPay(b);
+    await sequence(a, b, a);
+    expect((await pending(a)).length).toBeGreaterThan(0);
+    expect((await pending(b)).length).toBeGreaterThan(0);
+    await resolve(b, 'local');
+    const result = await expectConverged(b, a);
+    expect(result.transactions).toMatchObject([{ amount: 3_800 }]);
+  });
+
+  it('leaves two older settlements of one period alone and keeps syncing them', async () => {
+    const legacy = (id: string, day: string) => ({
+      ...manual(id, 3_730),
+      source: 'commitment' as const,
+      occurrenceKey: `${monthlyCommitment.id}:2026-07-${day}`,
+    });
+    const { devices } = await createPairedDevices({
+      ...baseData(),
+      transactions: [legacy('old-20', '20'), legacy('old-31', '31')],
+    });
+    const [a, b] = devices;
+    await on(a, () => commands.saveCommitment({ ...monthlyCommitment, dueDay: 20 }));
+    await on(b, () => commands.saveCategory({ ...expenseCategory, name: 'Dom' }));
+    await sequence(a, b, a);
+    expect(await pending(a)).toEqual([]);
+    const result = await expectConverged(a, b);
+    expect(result.transactions).toHaveLength(2);
+    await on(a, () => commands.unlinkCommitmentPayment('old-20'));
+    expect((await expectConverged(a, b)).transactions).toHaveLength(2);
+  });
+
+  it('judges by the plan each device has after the merge when its frequency changed', async () => {
+    for (const choice of ['local', 'remote'] as const) {
+      const weekly = { ...monthlyCommitment, frequency: 'weekly' as const };
+      const { devices } = await createPairedDevices({ ...baseData(), commitments: [weekly] });
+      const [a, b] = devices;
+      await on(a, () =>
+        commands.markCommitmentPaid({
+          occurrenceKey: `${weekly.id}:2026-07-08`,
+          name: weekly.name,
+          amount: weekly.amount,
+          date: '2026-07-08',
+          accountId: weekly.accountId,
+          categoryId: weekly.categoryId,
+          actualAmount: 1_000,
+        }),
+      );
+      await on(b, () => commands.saveCommitment(monthlyCommitment));
+      await payBill(b, { amount: 3_900 });
+      await sequence(a, b);
+      expect(await pending(b)).toHaveLength(1);
+      await resolve(b, choice);
+      const result = await expectConverged(b, a);
+      expect(result.transactions).toMatchObject([{ amount: choice === 'local' ? 3_900 : 1_000 }]);
+    }
+  });
+});
+
+describe('money recorded before it was linked to an obligation', () => {
+  afterEach(closeTestDevices);
+
+  for (const decider of [0, 1] as const) {
+    for (const choice of ['local', 'remote'] as const) {
+      it(`survives when both devices linked their own expense: ${'AB'[decider]} takes ${choice}`, async () => {
+        const { devices } = await bothSettle(withExpenses(), [link('x'), link('y')], 0);
+        await resolve(devices[decider], choice);
+        const result = await expectConverged(devices[decider], devices[1 - decider]);
+        const winner = (choice === 'local') === (decider === 0) ? 'x' : 'y';
+        expect(byId(result.transactions)).toMatchObject(
+          ['x', 'y'].map((id) => ({ id, source: id === winner ? 'commitment' : 'manual' })),
+        );
+      });
+
+      it(`survives when it was recorded and linked in one go: ${'AB'[decider]} takes ${choice}`, async () => {
+        const { devices } = await settleApart(
+          baseData(),
+          [
+            async (a) => {
+              await spend(a, 'new', 4_100);
+              await link('new')(a);
+            },
+            (b) => payBill(b, { amount: 3_900 }),
+          ],
+          0,
+        );
+        await resolve(devices[decider], choice);
+        const result = await expectConverged(devices[decider], devices[1 - decider]);
+        const expenseWins = (choice === 'local') === (decider === 0);
+        expect(result.transactions.find((item) => item.id === 'new')).toMatchObject({
+          amount: 4_100,
+          source: expenseWins ? 'commitment' : 'manual',
+        });
+        expect(result.transactions).toHaveLength(expenseWins ? 1 : 2);
+      });
+    }
+  }
+
+  it('survives a deletion that was undone while the other device paid', async () => {
+    const { devices } = await createPairedDevices(withExpenses());
+    const [a, b] = devices;
+    await link('x')(a);
+    await sequence(a, b);
+    const deleted = await on(a, () => commands.deleteTransaction('x'));
+    await sequence(a, b);
+    await on(a, () => commands.restoreDeletedTransaction(deleted!));
+    await payBill(b, { amount: 3_800 });
+    await sequence(a, b, a);
+    await resolve(b, 'local');
+    const result = await expectConverged(b, a);
+    expect(result.transactions.find((item) => item.id === 'x')?.source).toBe('manual');
+    expect(settlements[0].settled(result)).toMatchObject([{ amount: 3_800 }]);
+  });
+
+  it('keeps the expense when its history is not known', async () => {
+    const { devices } = await bothSettle(baseData(), settlements[0].actions, 0);
+    const [a, b] = devices;
+    const paid = (await finance(a.database)).transactions[0];
+    const stateId = `${a.setup.vault.vaultId}:transaction:${paid.id}`;
+    const state = (await a.database.syncEntityStates.get(stateId))!;
+    delete state.createdAsSettlement;
+    await a.database.syncEntityStates.put({ ...state, lastOperationId: null });
+    await resolve(a, 'remote');
+    expect((await finance(a.database)).transactions).toHaveLength(2);
+    expect((await a.database.transactions.get(paid.id))?.source).toBe('manual');
+    void b;
+  });
+});
+
+describe('a change that a decision has not seen', () => {
+  afterEach(closeTestDevices);
+
+  it('stays on its own device and is asked about there and elsewhere', async () => {
+    for (const [decider, choice, amount] of [
+      [2, 'local', 6_000],
+      [2, 'remote', 4_000],
+      [0, 'local', 4_000],
+      [1, 'remote', 6_000],
+    ] as const) {
+      const { devices } = await createPairedDevices(withExpenses(), 3);
+      const [a, b, c] = devices;
+      await spend(a, 'x', 4_000);
+      await spend(b, 'x', 5_000);
+      await spend(c, 'x', 6_000);
+      await sequence(a, b, a);
+      await resolve(a, 'local');
+      await sequence(a, c, b, a);
+      expect((await c.database.transactions.get('x'))?.amount).toBe(6_000);
+      for (const device of devices) {
+        expect((await device.conflicts.review(await pending(device))).groups).toHaveLength(1);
+      }
+      await resolve(devices[decider], choice);
+      const result = await expectConverged(
+        devices[decider],
+        ...devices.filter((_, index) => index !== decider),
+      );
+      expect(result.transactions.find((item) => item.id === 'x')?.amount).toBe(amount);
+    }
+  });
+
+  it('keeps a record restored by undo while the other device accepted its deletion', async () => {
+    for (const [decider, choice, restored] of [
+      [0, 'local', true],
+      [0, 'remote', false],
+      [1, 'local', false],
+      [1, 'remote', true],
+    ] as const) {
+      const { devices } = await createPairedDevices(withExpenses());
+      const [a, b] = devices;
+      const deleted = await on(a, () => commands.deleteTransaction('x'));
+      await spend(b, 'x', 5_000);
+      await sequence(a, b);
+      await resolve(b, 'remote');
+      await on(a, () => commands.restoreDeletedTransaction(deleted!));
+      await sequence(b, a, b, a);
+      expect(await a.database.transactions.get('x')).toBeDefined();
+      expect((await pending(a)).length).toBeGreaterThan(0);
+      expect((await pending(b)).length).toBeGreaterThan(0);
+      await resolve(devices[decider], choice);
+      const result = await expectConverged(devices[decider], devices[1 - decider]);
+      expect(result.transactions.some((item) => item.id === 'x')).toBe(restored);
+    }
+  });
+
+  it('refuses an answer when the shown records changed underneath', async () => {
+    const { devices } = await bothSettle(withExpenses(), [link('x'), link('y')], 0);
+    const [a] = devices;
+    const review = await a.conflicts.review(await pending(a));
+    const shown = conflictFingerprint(review, review.groups[0]);
+    const local = (await a.database.transactions.get('x'))!;
+    await a.database.transactions.put({ ...local, notes: 'promenjeno' });
+    const answer = () =>
+      a.conflicts.resolveOperationGroup(
+        a.setup.vault.vaultId,
+        review.groups[0].id,
+        'remote',
+        shown,
+      );
+    await expect(answer()).rejects.toThrow('u međuvremenu promenila');
+    expect(await a.database.syncOutbox.count()).toBe(0);
+    await a.database.transactions.put(local);
+    await answer();
+    await expectConverged(...devices);
+  });
+});
+
 describe('other valid remote groups that would break finance integrity', () => {
   afterEach(closeTestDevices);
 
@@ -663,7 +993,11 @@ describe('random offline work on several devices', () => {
     it(`always ends with equal data and no stuck operation (seed ${seed})`, async () => {
       const random = generator(seed);
       const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)];
-      const data = { ...baseData(), categories: [...baseData().categories, free] };
+      const data = {
+        ...withExpenses(),
+        categories: [...baseData().categories, free],
+      };
+      const undo = new Map<TestDevice, () => Promise<void>>();
       const { devices } = await createPairedDevices(data, seed % 2 === 0 ? 3 : 2);
       const amount = () => 1_000 + Math.floor(random() * 6_000);
       const anyTransaction = async (device: TestDevice) =>
@@ -678,8 +1012,19 @@ describe('random offline work on several devices', () => {
         (device) => spend(device, `spend-${random()}`, amount()),
         async (device) => {
           const id = await anyTransaction(device);
-          await on(device, () => commands.deleteTransaction(id));
+          const deleted = await on(device, () => commands.deleteTransaction(id));
+          if (deleted) undo.set(device, () => commands.restoreDeletedTransaction(deleted));
         },
+        async (device) => {
+          await on(device, undo.get(device)!);
+        },
+        async (device) => {
+          const plan = await device.database.commitments.get(monthlyCommitment.id);
+          if (!plan) return;
+          await on(device, () => commands.saveCommitment({ ...plan, dueDay: pick([5, 20, 31]) }));
+        },
+        (device) => payDue(device, amount()),
+        (device) => payDue(device, amount()),
         async (device) => {
           const id = await anyTransaction(device);
           await on(device, () => commands.unlinkCommitmentPayment(id));
@@ -764,7 +1109,12 @@ describe('random offline work on several devices', () => {
         if (waiting.length === 0) break;
         await decide(pick(waiting), pick(['local', 'remote'] as const));
       }
-      await expectConverged(...devices);
+      const result = await expectConverged(...devices);
+      const july = result.transactions.filter(
+        (item) => item.source === 'commitment' || item.source === 'planned-income',
+      );
+      const plans = july.map((item) => item.plannedIncomeId ?? monthlyCommitment.id);
+      expect(new Set(plans).size).toBe(plans.length);
     });
   }
 });

@@ -101,6 +101,8 @@ export interface SyncEntityStateRecord {
   lastDeviceSequence: number;
   lastLamportTime: number;
   updatedAt: string;
+  /** Local note, never sent: the transaction came into being by paying an obligation. */
+  createdAsSettlement?: boolean;
 }
 
 export interface SyncInboxRecord {

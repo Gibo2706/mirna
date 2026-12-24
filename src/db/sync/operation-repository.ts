@@ -25,6 +25,7 @@ import {
 } from './conflict-plan';
 import { entityKey, entityTable, mergeFinanceChanges, type EntityValue } from './finance-entities';
 import { normalizeSyncJsonValue, parseSyncMutationIntent } from './mutation-audit';
+import { nextCreatedAsSettlement, wasCreatedAsSettlement } from './settlements';
 import {
   SYNC_METADATA_RECORD_ID,
   type LocalSyncSetup,
@@ -161,6 +162,47 @@ const acceptRemoteStep = (
     current?.stateHash === result.stateHash && current.tombstone === result.tombstone;
   return preconditionMatches || resultMatches || resolvesPendingConflict ? next : null;
 };
+
+/** Whether a transaction came into being as a payment, judged from pending remote changes. */
+const createdInConflicts = (conflicts: readonly SyncConflictRecord[]): boolean => {
+  const steps = conflicts
+    .map((conflict) => ({
+      value: readRemoteProposal(conflict).value,
+      precondition: readCausalMetadata(conflict).remoteOrigin?.precondition,
+    }))
+    .sort(
+      (left, right) =>
+        (left.precondition?.entityVersion ?? 1) - (right.precondition?.entityVersion ?? 1),
+    );
+  return steps.reduce(
+    (created, { value, precondition }) =>
+      nextCreatedAsSettlement(created, precondition?.entityVersion !== 0, value),
+    false,
+  );
+};
+
+/** The state after a change, with the local note about how the transaction came to be. */
+const withSettlementOrigin = (
+  next: SyncEntityStateRecord,
+  previous: {
+    readonly state: SyncEntityStateRecord | null | undefined;
+    readonly value: unknown;
+    readonly answered: readonly SyncConflictRecord[];
+  },
+  value: unknown,
+): SyncEntityStateRecord =>
+  next.entityType === 'transaction'
+    ? {
+        ...next,
+        createdAsSettlement: nextCreatedAsSettlement(
+          previous.state
+            ? wasCreatedAsSettlement(previous.state, previous.value)
+            : createdInConflicts(previous.answered),
+          next.entityVersion > 1,
+          value,
+        ),
+      }
+    : next;
 
 const stepFromOperation = (operation: SyncOperationV1): RemoteStep => ({
   operationId: operation.operationId,
@@ -374,7 +416,8 @@ export class SyncOperationRepository {
             );
           }
           const stateId = entityStateId(setup.vault.vaultId, intent.entityType, intent.entityId);
-          let state = stateById.get(stateId);
+          const stateBefore = stateById.get(stateId);
+          let state = stateBefore;
           if (!state && intent.previousValue !== null) {
             state = await Dexie.waitFor(
               stateFromValue(
@@ -386,9 +429,10 @@ export class SyncOperationRepository {
               ),
             );
           }
-          const resolvedState = intent.resolvesOperationIds
-            ? await this.#newestResolvedState(setup.vault.vaultId, record.operationId)
-            : null;
+          const answered = intent.resolvesOperationIds
+            ? await this.#conflictsClosedBy(setup.vault.vaultId, record.operationId)
+            : [];
+          const resolvedState = await this.#newestRemoteState(setup.vault.vaultId, answered);
           if (resolvedState && resolvedState.entityVersion > (state?.entityVersion ?? 0)) {
             // A decision follows the newest version it answers, so the other device can
             // accept it. The intent already carries the complete chosen value.
@@ -499,23 +543,27 @@ export class SyncOperationRepository {
             encryptedEnvelope: canonicalizeJson(envelope),
             updatedAt: now,
           };
-          const nextState: SyncEntityStateRecord = {
-            id: stateId,
-            vaultId: setup.vault.vaultId,
-            entityType: intent.entityType,
-            entityId: intent.entityId,
-            entityVersion: operation.command.result.entityVersion,
-            stateHash: operation.command.result.stateHash,
-            tombstone: operation.command.result.tombstone,
-            canonicalTombstone: operation.command.tombstone
-              ? canonicalizeJson(operation.command.tombstone)
-              : undefined,
-            lastOperationId: operation.operationId,
-            lastDeviceId: operation.deviceId,
-            lastDeviceSequence: operation.deviceSequence,
-            lastLamportTime: operation.lamportTime,
-            updatedAt: now,
-          };
+          const nextState = withSettlementOrigin(
+            {
+              id: stateId,
+              vaultId: setup.vault.vaultId,
+              entityType: intent.entityType,
+              entityId: intent.entityId,
+              entityVersion: operation.command.result.entityVersion,
+              stateHash: operation.command.result.stateHash,
+              tombstone: operation.command.result.tombstone,
+              canonicalTombstone: operation.command.tombstone
+                ? canonicalizeJson(operation.command.tombstone)
+                : undefined,
+              lastOperationId: operation.operationId,
+              lastDeviceId: operation.deviceId,
+              lastDeviceSequence: operation.deviceSequence,
+              lastLamportTime: operation.lamportTime,
+              updatedAt: now,
+            },
+            { state: stateBefore, value: intent.previousValue, answered },
+            intent.value,
+          );
           const nextFrontier = {
             id: frontierId(setup.vault.vaultId, setup.device.deviceId),
             vaultId: setup.vault.vaultId,
@@ -747,6 +795,7 @@ export class SyncOperationRepository {
         const now = this.now().toISOString();
         const vaultId = setup.vault.vaultId;
         const workingStates = new Map<string, SyncEntityStateRecord>();
+        const workingValues = new Map<string, EntityValue | null>();
         const proposals: Array<{
           operation: SyncOperationV1;
           step: RemoteStep;
@@ -773,14 +822,24 @@ export class SyncOperationRepository {
           const localValue = await entityTable(this.database, step.entityType).get(step.entityId);
           const current =
             workingStates.get(stateId) ?? (await this.#localState(vaultId, step, now));
-          const resolvedConflicts = await this.#conflictsResolvedBy(vaultId, step);
+          const { conflicts: resolvedConflicts, answersState } = await this.#answeredBy(
+            vaultId,
+            step,
+            current,
+          );
           const next = acceptRemoteStep(
             current,
             step,
-            resolvedConflicts.some((conflict) =>
-              step.resolves.includes(conflict.remoteOperationId),
+            answersState,
+            withSettlementOrigin(
+              remoteStepState(vaultId, step, now),
+              {
+                state: current,
+                value: workingValues.has(stateId) ? workingValues.get(stateId) : localValue,
+                answered: resolvedConflicts,
+              },
+              step.value,
             ),
-            remoteStepState(vaultId, step, now),
           );
           proposals.push({
             operation,
@@ -791,6 +850,7 @@ export class SyncOperationRepository {
             accepted: next !== null,
           });
           if (next) workingStates.set(stateId, next);
+          workingValues.set(stateId, step.value);
         }
 
         // A group that verifies but cannot join the local finance data is a disagreement
@@ -899,9 +959,16 @@ export class SyncOperationRepository {
    * Pending conflicts that a resolution answers: the operations it names, everything
    * those answered themselves, and older operations of the same devices on the same
    * entity, which the named ones already include.
+   *
+   * `answersState` tells whether the decision may replace `current`. It may not when the
+   * record changed here in a way the decision does not name: then a person decides again.
    */
-  async #conflictsResolvedBy(vaultId: string, step: RemoteStep): Promise<SyncConflictRecord[]> {
-    if (step.resolves.length === 0) return [];
+  async #answeredBy(
+    vaultId: string,
+    step: RemoteStep,
+    current: SyncEntityStateRecord | null,
+  ): Promise<{ conflicts: SyncConflictRecord[]; answersState: boolean }> {
+    if (step.resolves.length === 0) return { conflicts: [], answersState: false };
     const pending = await this.database.syncConflicts
       .where('[vaultId+resolutionState]')
       .equals([vaultId, 'pending'])
@@ -939,19 +1006,31 @@ export class SyncOperationRepository {
         resolved.set(conflict.id, conflict);
       }
     }
-    return [...resolved.values()];
+    const conflicts = [...resolved.values()];
+    return {
+      conflicts,
+      answersState:
+        conflicts.some((conflict) => step.resolves.includes(conflict.remoteOperationId)) &&
+        (!current?.lastDeviceId ||
+          current.lastDeviceSequence <= (covered.get(current.lastDeviceId) ?? 0)),
+    };
   }
 
-  /** The newest remote entity state among the conflicts that one local decision closed. */
-  async #newestResolvedState(
+  #conflictsClosedBy(
     vaultId: string,
     resolutionOperationId: string,
-  ): Promise<SyncEntityStateRecord | null> {
-    const conflicts = await this.database.syncConflicts
+  ): Promise<SyncConflictRecord[]> {
+    return this.database.syncConflicts
       .where('vaultId')
       .equals(vaultId)
       .filter((conflict) => conflict.resolutionOperationId === resolutionOperationId)
       .toArray();
+  }
+
+  async #newestRemoteState(
+    vaultId: string,
+    conflicts: readonly SyncConflictRecord[],
+  ): Promise<SyncEntityStateRecord | null> {
     let newest: SyncEntityStateRecord | null = null;
     for (const conflict of conflicts) {
       const step = await this.#remoteStep(conflict);
@@ -1015,40 +1094,62 @@ export class SyncOperationRepository {
         .equals([vaultId, 'pending'])
         .toArray();
       let progressed = false;
-      for (const group of groupPendingConflicts(pending)) {
-        const states = new Map<string, SyncEntityStateRecord>();
-        const answered = new Map<string, SyncConflictRecord>();
+      const received = await this.database.syncInbox.bulkGet(
+        pending.map((conflict) => conflict.remoteOperationId),
+      );
+      const groups = groupPendingConflicts(
+        pending,
+        received.filter((record): record is SyncInboxRecord => record !== undefined),
+      );
+      for (const group of groups) {
         const steps: RemoteStep[] = [];
         for (const conflict of group.conflicts) {
-          const metadata = readCausalMetadata(conflict);
-          const step = metadata.remoteOrigin ? await this.#remoteStep(conflict) : null;
-          if (!step || unsent.has(entityKey(step.entityType, step.entityId))) break;
-          const next = remoteStepState(vaultId, step, now);
-          const current = states.get(next.id) ?? (await this.#localState(vaultId, step, now));
-          const resolved = await this.#conflictsResolvedBy(vaultId, step);
-          // An old decision may not replace a state that is newer than the one it met.
-          const unchanged = current
-            ? current.stateHash === metadata.localState?.stateHash
-            : metadata.localState === null;
+          const { remoteOrigin } = readCausalMetadata(conflict);
+          const step = remoteOrigin ? await this.#remoteStep(conflict) : null;
+          if (step) steps.push(step);
+        }
+        const complete =
+          steps.length === group.conflicts.length &&
+          !steps.some((step) => unsent.has(entityKey(step.entityType, step.entityId)));
+        if (!complete) continue;
+
+        // A change that a later decision already answers does not apply on its own.
+        const answered = new Map<string, SyncConflictRecord>();
+        for (const step of steps) {
+          for (const item of (await this.#answeredBy(vaultId, step, null)).conflicts) {
+            answered.set(item.remoteOperationId, {
+              ...item,
+              resolutionOperationId: step.operationId,
+            });
+          }
+        }
+        const remaining = steps.filter((step) => !answered.has(step.operationId));
+        const states = new Map<string, SyncEntityStateRecord>();
+        const values = new Map<string, EntityValue | null>();
+        let acceptable = true;
+        for (const step of remaining) {
+          const id = entityStateId(vaultId, step.entityType, step.entityId);
+          const current = states.get(id) ?? (await this.#localState(vaultId, step, now));
+          const { conflicts, answersState } = await this.#answeredBy(vaultId, step, current);
+          const value = values.has(id)
+            ? values.get(id)
+            : await entityTable(this.database, step.entityType).get(step.entityId);
           const accepted = acceptRemoteStep(
             current,
             step,
-            unchanged && resolved.some((item) => step.resolves.includes(item.remoteOperationId)),
-            next,
+            answersState,
+            withSettlementOrigin(
+              remoteStepState(vaultId, step, now),
+              { state: current, value, answered: conflicts },
+              step.value,
+            ),
           );
+          acceptable = accepted !== null;
           if (!accepted) break;
-          states.set(next.id, accepted);
-          steps.push(step);
-          for (const item of resolved) {
-            answered.set(item.id, { ...item, resolutionOperationId: step.operationId });
-          }
+          states.set(id, accepted);
+          values.set(id, step.value);
         }
-        if (
-          steps.length !== group.conflicts.length ||
-          !(await mergeFinanceChanges(this.database, steps))
-        ) {
-          continue;
-        }
+        if (!acceptable || !(await mergeFinanceChanges(this.database, remaining))) continue;
         await this.database.syncEntityStates.bulkPut([...states.values()]);
         for (const conflict of answered.values()) {
           await this.database.syncConflicts.put({
@@ -1058,6 +1159,7 @@ export class SyncOperationRepository {
           });
         }
         for (const conflict of group.conflicts) {
+          if (answered.has(conflict.remoteOperationId)) continue;
           await this.database.syncConflicts.put({
             ...conflict,
             resolutionState: 'resolved-remote',

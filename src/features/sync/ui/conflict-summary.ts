@@ -15,6 +15,7 @@ import type {
 } from '@/domain/types';
 import {
   ConflictChoiceUnavailableError,
+  losesOnlyItsLink,
   planConflictResolution,
   readCausalMetadata,
   remoteChanges,
@@ -26,8 +27,12 @@ import {
   withFinanceChanges,
   type FinanceEntityChange,
 } from '@/db/sync/finance-entities';
+import type { PendingConflictReview } from '@/db/sync/conflict-repository';
+import { isCommitmentSettlement } from '@/db/sync/settlements';
 import { formatDate, formatMonth } from '@/lib/dates';
 import { formatRsd } from '@/lib/format';
+
+type ConflictContext = Pick<PendingConflictReview, 'data' | 'created'>;
 
 export interface ConflictSummary {
   readonly title: string;
@@ -43,9 +48,18 @@ const line = (...parts: Array<string | undefined>): string => parts.filter(Boole
 const quoted = (notes: string | undefined): string | undefined =>
   notes ? `„${notes}”` : undefined;
 
+const TRANSACTION_KIND = {
+  expense: 'trošak',
+  income: 'prihod',
+  transfer: 'prenos',
+  adjustment: 'ispravka stanja',
+} as const satisfies Record<LedgerTransaction['type'], string>;
+
 /** One readable line about a record; `data` supplies the names it refers to. */
 export const describeRecord = (change: FinanceEntityChange, data: FinanceData): string => {
   if (!change.value) return 'Obrisano ili ne postoji';
+  const categoryName = (id: string | undefined) =>
+    data.categories.find((item) => item.id === id)?.name;
   const accountName = (id: string | undefined) =>
     data.accounts.find((item) => item.id === id)?.name ?? 'Nepoznat račun';
   const value: unknown = change.value;
@@ -54,7 +68,8 @@ export const describeRecord = (change: FinanceEntityChange, data: FinanceData): 
       const item = value as LedgerTransaction;
       return line(
         item.description,
-        formatRsd(item.amount),
+        `${TRANSACTION_KIND[item.type]} ${formatRsd(item.amount)}`,
+        categoryName(item.categoryId),
         formatDate(item.date),
         item.toAccountId
           ? `${accountName(item.accountId)} → ${accountName(item.toAccountId)}`
@@ -159,9 +174,12 @@ const occurrenceMonth = (transaction: LedgerTransaction | undefined): string | u
   return month ? formatMonth(month) : undefined;
 };
 
-const remoteChoiceIsAvailable = (data: FinanceData, group: PendingConflictGroup): boolean => {
+const remoteChoiceIsAvailable = (
+  { data, created }: ConflictContext,
+  group: PendingConflictGroup,
+): boolean => {
   try {
-    planConflictResolution(data, group, 'remote');
+    planConflictResolution(data, group, 'remote', created);
     return true;
   } catch (error) {
     if (error instanceof ConflictChoiceUnavailableError) return false;
@@ -169,14 +187,18 @@ const remoteChoiceIsAvailable = (data: FinanceData, group: PendingConflictGroup)
   }
 };
 
+const KEPT_AS_EXPENSE =
+  'ostaje u knjizi kao običan trošak, bez veze sa obavezom. Ako je to isti novac, obrišite ga posle toga.';
+
 export const summarizeConflict = (
-  data: FinanceData,
+  context: ConflictContext,
   group: PendingConflictGroup,
 ): ConflictSummary => {
+  const { data, created } = context;
   const remote = remoteChanges(group);
   // Names of accounts or debts that so far exist only on the other device.
   const remoteData = withFinanceChanges(data, remote);
-  const remoteAvailable = remoteChoiceIsAvailable(data, group);
+  const remoteAvailable = remoteChoiceIsAvailable(context, group);
   const rivals = rivalSettlements(data, remote);
   const asChange = (value: LedgerTransaction): FinanceEntityChange => ({
     entityType: 'transaction',
@@ -190,17 +212,32 @@ export const summarizeConflict = (
         (item) => item.type !== 'transfer' && (item.occurrenceKey || item.plannedEventId),
       ) ?? rivals[0];
     const income = settlement.type === 'income';
+    const localStays = losesOnlyItsLink(settlement, data, created);
+    const remoteIds = new Set(
+      remote.flatMap((change) =>
+        change.value && isCommitmentSettlement(change.value) ? [change.entityId] : [],
+      ),
+    );
+    const remoteStays = planConflictResolution(data, group, 'local', created).some(
+      (change) => remoteIds.has(change.entityId) && change.value,
+    );
     return {
       title: [settlement.description, occurrenceMonth(settlement)].filter(Boolean).join(', '),
       cause: income
         ? 'Isti prihod je zabeležen na dva uređaja. U knjizi može da ostane samo jedan.'
-        : 'Ista uplata je zabeležena na dva uređaja. U knjizi može da ostane samo jedna.',
+        : localStays || remoteStays
+          ? 'Ista obaveza je izmirena na dva uređaja. Samo jedan trošak može da ostane povezan sa njom.'
+          : 'Ista uplata je zabeležena na dva uređaja. U knjizi može da ostane samo jedna.',
       local: rivals.map((item) => describeRecord(asChange(item), data)),
       remote: remote
         .filter((change) => change.entityType === 'transaction' && change.value)
         .map((change) => describeRecord(change, remoteData)),
-      localEffect: 'Zapis sa drugog uređaja se uklanja sa svih uređaja.',
-      remoteEffect: 'Zapis sa ovog uređaja se uklanja sa svih uređaja.',
+      localEffect: remoteStays
+        ? `Trošak sa drugog uređaja ${KEPT_AS_EXPENSE}`
+        : 'Zapis sa drugog uređaja se uklanja sa svih uređaja.',
+      remoteEffect: localStays
+        ? `Trošak sa ovog uređaja ${KEPT_AS_EXPENSE}`
+        : 'Zapis sa ovog uređaja se uklanja sa svih uređaja.',
       remoteAvailable,
     };
   }

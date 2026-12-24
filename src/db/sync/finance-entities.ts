@@ -2,6 +2,7 @@ import type { Table } from 'dexie';
 import type { SyncFinancialEntityType } from '@/domain/sync/operation';
 import type { AppSettings, FinanceData } from '@/domain/types';
 import type { FinanceDatabase } from '../database';
+import { addsRivalSettlement } from './settlements';
 import { readRawFinanceDataInTransaction, validateFinanceData } from '../finance-data';
 
 export type EntityValue = { id: string } & Record<string, unknown>;
@@ -94,6 +95,15 @@ export const isValidFinanceData = (data: FinanceData): boolean => {
   }
 };
 
+/** The result is valid and does not settle one obligation or income a second time. */
+export const canMergeFinanceChanges = (
+  data: FinanceData,
+  changes: readonly FinanceEntityChange[],
+): boolean => {
+  const merged = withFinanceChanges(data, changes);
+  return isValidFinanceData(merged) && !addsRivalSettlement(data, merged, changes);
+};
+
 /**
  * Writes the changes only when the complete result passes the finance integrity
  * boundary. The result is checked in memory first: IndexedDB cannot undo part of
@@ -107,7 +117,7 @@ export const mergeFinanceChanges = async (
   const changes = lastChangePerEntity(incoming).map((change) =>
     keepDeviceSettings(change, data.settings[0]),
   );
-  if (!isValidFinanceData(withFinanceChanges(data, changes))) {
+  if (!canMergeFinanceChanges(data, changes)) {
     // Damaged local data is not a disagreement between devices; report it as an error.
     validateFinanceData(data);
     return false;
