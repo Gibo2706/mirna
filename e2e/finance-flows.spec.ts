@@ -109,7 +109,7 @@ const seedPlan = async (page: Page, courseDebtPlan?: number) => {
   ).toBeVisible();
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
-  await page.getByRole('button', { name: /Uvezi backup/ }).click();
+  await page.getByRole('button', { name: /Vrati iz rezervne kopije/ }).click();
   const data = createSyntheticFinanceFixtureData(
     defaultSyntheticFinanceFixtureInput(new Date('2032-07-28T10:00:00.000Z')),
   );
@@ -127,8 +127,8 @@ const seedPlan = async (page: Page, courseDebtPlan?: number) => {
     mimeType: 'application/json',
     buffer: Buffer.from(backup),
   });
-  await expect(page.getByRole('heading', { name: 'Backup je validan' })).toBeVisible();
-  await page.getByRole('button', { name: 'Vrati backup' }).click();
+  await expect(page.getByRole('heading', { name: 'Kopija je ispravna' })).toBeVisible();
+  await page.getByRole('button', { name: 'Vrati podatke' }).click();
   await expect(page.getByRole('heading', { name: /jul 2032/i })).toBeVisible();
   await dismissOfflineReady(page);
 };
@@ -1127,10 +1127,10 @@ test('forecast scenario is isolated and JSON/Markdown export can restore data', 
   ).toBeVisible();
   await page.getByRole('button', { name: 'Nastavi' }).click();
   await page.getByRole('button', { name: /Razumem/ }).click();
-  await page.getByRole('button', { name: /Uvezi backup/ }).click();
+  await page.getByRole('button', { name: /Vrati iz rezervne kopije/ }).click();
   await page.locator('input[type="file"]').setInputFiles(backupPath);
-  await expect(page.getByRole('heading', { name: 'Backup je validan' })).toBeVisible();
-  await page.getByRole('button', { name: 'Vrati backup' }).click();
+  await expect(page.getByRole('heading', { name: 'Kopija je ispravna' })).toBeVisible();
+  await page.getByRole('button', { name: 'Vrati podatke' }).click();
   await navigate(page, 'Početna');
   await expect(page.getByText('Mobilni paket', { exact: true })).toBeVisible({
     timeout: 15_000,

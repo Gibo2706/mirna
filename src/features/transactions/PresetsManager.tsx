@@ -36,7 +36,7 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
   return (
     <SettingsLayout
       title="Prečice za brzi unos"
-      description="Podrazumevani račun, kategorija i opcioni iznos skraćuju dnevni unos na nekoliko dodira."
+      description="Za ono što često upisujete. Sačuvajte račun, kategoriju i iznos, pa unos traje nekoliko dodira."
       action={
         <Button
           size="icon"
@@ -80,14 +80,14 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       ) : (
         <EmptyState
           icon={ListChecks}
-          title="Nema preseta"
-          description="Napravite prečicu za najčešću transakciju."
+          title="Još nemate prečice"
+          description="Napravite prečicu za ono što najčešće plaćate."
         />
       )}
       <Sheet
         open={Boolean(editing)}
         onOpenChange={(open) => !open && setEditing(null)}
-        title={editing?.name ? 'Izmeni preset' : 'Novi preset'}
+        title={editing?.name ? 'Izmeni prečicu' : 'Nova prečica'}
       >
         {editing ? (
           <form
@@ -99,15 +99,15 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 try {
                   await savePreset(editing);
                   setEditing(null);
-                  success('Preset je sačuvan.');
+                  success('Prečica je sačuvana.');
                 } catch (caught) {
-                  setError(caught instanceof Error ? caught.message : 'Preset nije sačuvan.');
+                  setError(caught instanceof Error ? caught.message : 'Prečica nije sačuvana.');
                 }
               })();
             }}
           >
             <div className="grid grid-cols-[5rem_1fr] gap-3">
-              <Field label="Emoji">
+              <Field label="Sličica">
                 <Input
                   value={editing.emoji}
                   onChange={(event) => setEditing({ ...editing, emoji: event.target.value })}
@@ -120,7 +120,7 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 />
               </Field>
             </div>
-            <Field label="Tip">
+            <Field label="Vrsta">
               <Select
                 value={editing.type}
                 onChange={(event) =>
@@ -142,7 +142,7 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   setEditing({ ...editing, categoryId: event.target.value || undefined })
                 }
               >
-                <option value="">Bez unapred izabrane vrednosti</option>
+                <option value="">Biram pri unosu</option>
                 {categories.map((category) => (
                   <option key={category.id} value={category.id}>
                     {category.icon} {category.name}
@@ -160,14 +160,14 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 }}
               />
             </Field>
-            <Field label="Podrazumevani račun">
+            <Field label="Račun">
               <Select
                 value={editing.defaultAccountId ?? ''}
                 onChange={(event) =>
                   setEditing({ ...editing, defaultAccountId: event.target.value || undefined })
                 }
               >
-                <option value="">Bez unapred izabrane vrednosti</option>
+                <option value="">Biram pri unosu</option>
                 {snapshot.accounts
                   .filter((account) => !account.archived)
                   .map((account) => (
@@ -177,7 +177,7 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   ))}
               </Select>
             </Field>
-            <Field label="Pozicija">
+            <Field label="Redni broj" hint="Manji broj je ispred.">
               <Input
                 type="number"
                 min={0}
@@ -193,10 +193,10 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                 checked={editing.active}
                 onChange={(event) => setEditing({ ...editing, active: event.target.checked })}
               />
-              <span className="text-sm font-semibold">Aktivan preset</span>
+              <span className="text-sm font-semibold">Prikazuj pri brzom unosu</span>
             </label>
             <Button type="submit" size="lg" disabled={!editing.name}>
-              Sačuvaj preset
+              Sačuvaj prečicu
             </Button>
             {error ? (
               <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">
@@ -213,7 +213,7 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
                   setEditing(null);
                 }}
               >
-                <Trash2 size={17} /> Obriši preset
+                <Trash2 size={17} /> Obriši prečicu
               </Button>
             ) : null}
           </form>
@@ -222,15 +222,15 @@ export const PresetsManager = ({ snapshot }: { snapshot: FinanceSnapshot }) => {
       <ConfirmDialog
         open={Boolean(deleting)}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title="Obrisati preset?"
+        title={`Obrisati prečicu „${deleting?.name ?? ''}“?`}
         description="Postojeće transakcije ostaju sačuvane."
         danger
-        confirmLabel="Obriši"
+        confirmLabel="Obriši prečicu"
         onConfirm={async () => {
           if (!deleting) return;
           await deletePreset(deleting.id);
           setDeleting(null);
-          success('Preset je obrisan.');
+          success('Prečica je obrisana.');
         }}
       />
     </SettingsLayout>

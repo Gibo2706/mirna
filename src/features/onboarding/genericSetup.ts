@@ -1,5 +1,6 @@
 import { addMonths, format, startOfMonth } from 'date-fns';
 import { z } from 'zod';
+import { parseReadable } from '@/domain/validation';
 import type { PlanBlueprint, PlanBlueprintPreview } from '@/features/ai-plan/blueprint';
 import {
   importPlanBlueprint,
@@ -66,7 +67,7 @@ export function createGenericSetupBlueprint(
   rawInput: GenericSetupInput,
   asOf = new Date(),
 ): PlanBlueprint {
-  const input = setupSchema.parse(rawInput);
+  const input = parseReadable(setupSchema, rawInput);
   const incomeStartMonth =
     input.incomeTiming === 'nextMonth' ? addMonths(startOfMonth(asOf), 1) : startOfMonth(asOf);
   const startDate = format(incomeStartMonth, 'yyyy-MM-dd');
@@ -163,7 +164,7 @@ export function createGenericSetupBlueprint(
       },
     ],
   };
-  return planBlueprintSchema.parse(blueprint);
+  return parseReadable(planBlueprintSchema, blueprint);
 }
 
 export async function initializeGenericSetup(input: GenericSetupInput): Promise<void> {

@@ -180,7 +180,7 @@ export function parseBackup(raw: string): ImportPreview {
   try {
     json = JSON.parse(raw);
   } catch {
-    throw new Error('Fajl nije validan JSON.');
+    throw new Error('Ovaj fajl nije rezervna kopija iz Mirne ili je oštećen.');
   }
   const result = anyBackupEnvelopeSchema.safeParse(json);
   if (!result.success) {
@@ -221,7 +221,7 @@ export function parseBackup(raw: string): ImportPreview {
 export class BackupLimitError extends Error {
   constructor(count: number) {
     super(
-      `Uvoz nije primenjen. Broj promena je ${count.toLocaleString('sr-Latn-RS')}. Sinhronizacija podržava najviše ${MAX_SYNC_MUTATION_GROUP_SIZE.toLocaleString('sr-Latn-RS')} promena odjednom. Prvo sačuvajte kopiju sadašnjih podataka. Zatim izaberite „Isključi samo ovaj uređaj“ i ponovite uvoz. Ostali uređaji zadržavaju svoje podatke. Ako kasnije ponovo povežete ovaj uređaj, sinhronizovana kopija zameniće uvezene podatke.`,
+      `Podaci nisu vraćeni. Broj promena je ${count.toLocaleString('sr-Latn-RS')}, a sinhronizacija može najviše ${MAX_SYNC_MUTATION_GROUP_SIZE.toLocaleString('sr-Latn-RS')} odjednom. Prvo preuzmite rezervnu kopiju sadašnjih podataka. Zatim izaberite „Isključi samo ovaj uređaj“ i ponovo vratite kopiju. Ostali uređaji zadržavaju svoje podatke. Ako kasnije ponovo povežete ovaj uređaj, podaci sa ostalih uređaja zameniće uvezene podatke.`,
     );
   }
 }
@@ -712,7 +712,9 @@ export async function shareTextFile(input: {
 
 export async function copyText(content: string): Promise<void> {
   if (!navigator.clipboard?.writeText) {
-    throw new Error('Kopiranje nije podržano u ovom pregledaču.');
+    throw new Error(
+      'Kopiranje ne radi u ovom internet pregledaču. Otvorite Mirnu u drugom pregledaču.',
+    );
   }
   await navigator.clipboard.writeText(content);
 }
